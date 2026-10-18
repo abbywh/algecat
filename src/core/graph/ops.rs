@@ -2,9 +2,13 @@
 
 use std::time::Duration;
 
-/// Identifies a function used by a [`Op::Map`], [`Op::Filter`], or
-/// [`Op::GroupReduce`].
-pub type FnId = usize;
+/// Identifies a registered function used by a call, filter, or group reduce.
+/// The function registry can map this ID to a local transform or an external
+/// service handler.
+pub type FunctionId = usize;
+
+/// Short alias for function IDs.
+pub type FnId = FunctionId;
 
 /// Identifies an aggregation used by a reduce operation.
 pub type AggId = usize;
@@ -33,11 +37,28 @@ pub enum WindowStrategy {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
-    Scan { source: SourceId }, // should be something like catalyst util
-    Map { f: FnId }, // should be something like catalyst util
-    Filter { pred: FnId }, //should be something like catalyst util
+    Scan {
+        source: SourceId,
+    }, // should be something like catalyst util
+    Filter {
+        pred: FnId,
+    }, //should be something like catalyst util
+    /// Invokes a registered function with fields from the input row.
+    ///
+    /// The function registry determines whether this is a local model
+    /// transform or an external service fetch. `event_time` supports
+    /// time-aware lookups such as Hiona's `extWithTimeFun`; transforms can
+    /// leave it as `None`. The function's returned fields become this node's
+    /// output.
+    FunctionCall {
+        function: FunctionId,
+        args: Vec<FieldId>,
+        event_time: Option<FieldId>,
+    },
     /// Reduces all input rows with an associative aggregation.
-    Reduce { agg: AggId },
+    Reduce {
+        agg: AggId,
+    },
     /// Groups input rows by `key`, then aggregates each group.
     GroupReduce {
         key: Vec<FieldId>,
@@ -47,7 +68,8 @@ pub enum Op {
     },
 
     // TODO support external
-
     /// Combines this node's input with the input from another graph node.
-    Zip { other: DepId },
+    Zip {
+        other: DepId,
+    },
 }

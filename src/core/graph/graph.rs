@@ -1,4 +1,4 @@
-use crate::graph::ops::Op;
+use crate::core::graph::ops::Op;
 
 pub type NodeId = usize;
 
