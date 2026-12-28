@@ -4,6 +4,7 @@ const types = @import("../types.zig");
 
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
+
     return struct {
         const Self = @This();
 
