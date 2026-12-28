@@ -82,12 +82,31 @@ pub const Op = enum {
     }
 };
 
-test "all ops obey monoid laws" {
+test "all ops obey monoid laws (property)" {
+    @setEvalBranchQuota(10_000);
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+
     inline for (std.enums.values(Op)) |op| {
-        // only draw for legal combos
         inline for (comptime op.supportedTypes()) |T| {
             const C = comptime op.Combinator(T);
-            try laws.expectMonoidLaws(C, T, comptime op.isCommutative());
+            for (0..64) |_| {
+                try laws.expectMonoidLaws(C, T, comptime op.isCommutative(), random);
+            }
+        }
+    }
+}
+
+test "all ops obey monoid laws (fuzz)" {
+    try std.testing.fuzz({}, fuzzAllOpsMonoidLaws, .{});
+}
+
+fn fuzzAllOpsMonoidLaws(_: void, smith: *std.testing.Smith) !void {
+    @setEvalBranchQuota(10_000);
+    inline for (std.enums.values(Op)) |op| {
+        inline for (comptime op.supportedTypes()) |T| {
+            const C = comptime op.Combinator(T);
+            try laws.expectMonoidLaws(C, T, comptime op.isCommutative(), smith);
         }
     }
 }

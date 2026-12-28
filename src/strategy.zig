@@ -75,22 +75,57 @@ pub fn Global(comptime op: Op, comptime T: type) type {
     };
 }
 
-test "Global strategy satisfies combinator contract and monoid laws" {
+test "Global strategy satisfies combinator contract and monoid laws (property)" {
+    @setEvalBranchQuota(10_000);
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+
+    inline for (std.enums.values(Op)) |op| {
+        inline for (comptime op.supportedTypes()) |T| {
+            const G = comptime Global(op, T);
+            comptime types.assertCombinator(G);
+            for (0..64) |_| {
+                try laws.expectMonoidLaws(G, T, comptime op.isCommutative(), random);
+            }
+        }
+    }
+}
+
+test "Global strategy satisfies combinator contract and monoid laws (fuzz)" {
+    try std.testing.fuzz({}, fuzzGlobalMonoidLaws, .{});
+}
+
+fn fuzzGlobalMonoidLaws(_: void, smith: *std.testing.Smith) !void {
     @setEvalBranchQuota(10_000);
     inline for (std.enums.values(Op)) |op| {
         inline for (comptime op.supportedTypes()) |T| {
             const G = comptime Global(op, T);
             comptime types.assertCombinator(G);
-            try laws.expectMonoidLaws(G, T, comptime op.isCommutative());
+            try laws.expectMonoidLaws(G, T, comptime op.isCommutative(), smith);
         }
     }
 }
 
-test "Global strategy matches raw combinator output" {
+test "Global strategy matches raw combinator output (property)" {
     @setEvalBranchQuota(10_000);
-    var prng = std.Random.DefaultPrng.init(0x1234_5678);
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
     const random = prng.random();
 
+    for (0..64) |_| {
+        try checkGlobalMatchesRaw(random);
+    }
+}
+
+test "Global strategy matches raw combinator output (fuzz)" {
+    try std.testing.fuzz({}, fuzzGlobalMatchesRaw, .{});
+}
+
+fn fuzzGlobalMatchesRaw(_: void, smith: *std.testing.Smith) !void {
+    try checkGlobalMatchesRaw(smith);
+}
+
+fn checkGlobalMatchesRaw(source: anytype) !void {
+    @setEvalBranchQuota(10_000);
     inline for (std.enums.values(Op)) |op| {
         inline for (comptime op.supportedTypes()) |T| {
             const C = comptime op.Combinator(T);
@@ -98,9 +133,9 @@ test "Global strategy matches raw combinator output" {
 
             var values: [8]T = undefined;
             for (&values) |*slot| {
-                slot.* = laws.drawValue(T, random);
+                slot.* = laws.drawValue(T, source);
             }
-            const bitmap_bytes = [_]u8{random.int(u8)};
+            const bitmap_bytes = [_]u8{laws.drawByte(source)};
             const validity: ValidityBitmap = .{ .bytes = &bitmap_bytes };
 
             // Non-null: raw combinator vs. Global.updateColumn.

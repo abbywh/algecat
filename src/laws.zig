@@ -12,27 +12,53 @@ const sample_strings = [_][]const u8{
     "world",
 };
 
-pub fn drawValue(comptime T: type, random: std.Random) T {
+/// Draws one byte from either `std.Random` (property tests) or
+/// `*std.testing.Smith` (fuzz tests), resolved at compile time.
+pub fn drawByte(source: anytype) u8 {
+    return switch (@TypeOf(source)) {
+        std.Random => source.int(u8),
+        *std.testing.Smith => blk: {
+            var buf: [1]u8 = undefined;
+            source.bytes(&buf);
+            break :blk buf[0];
+        },
+        else => @compileError(
+            "expected std.Random or *std.testing.Smith, got " ++ @typeName(@TypeOf(source)),
+        ),
+    };
+}
+
+pub fn drawValue(comptime T: type, source: anytype) T {
+    const raw = drawByte(source);
     if (T == bool) {
-        return random.boolean();
+        return (raw & 1) == 1;
     }
     if (T == []const u8) {
-        const index = random.uintLessThan(usize, sample_strings.len);
-        return sample_strings[index];
+        return sample_strings[raw % sample_strings.len];
     }
 
     return switch (@typeInfo(T)) {
         .int => |info| switch (info.signedness) {
-            .signed => random.intRangeAtMost(T, -10, 10),
-            .unsigned => random.intRangeAtMost(T, 0, 10),
+            .signed => @as(T, @intCast(@as(i16, raw % 21) - 10)),
+            .unsigned => @as(T, @intCast(raw % 11)),
         },
         .float => blk: {
             // Draw from a small integer grid to avoid NaN/Inf and extreme precision drift.
-            const raw = random.intRangeAtMost(i16, -40, 40);
-            break :blk @as(T, @floatFromInt(raw)) / 4.0;
+            const grid: i16 = @as(i16, raw % 81) - 40;
+            break :blk @as(T, @floatFromInt(grid)) / 4.0;
         },
         else => @compileError("no generator defined for type " ++ @typeName(T)),
     };
+}
+
+fn fillAccumulator(comptime C: type, comptime T: type, source: anytype) C {
+    // Up to 4 updates per accumulator keeps a + b + c (<= 12 * 10 = 120) within i8 range.
+    const count = drawByte(source) % 5;
+    var acc = C.init();
+    for (0..count) |_| {
+        acc.update(drawValue(T, source));
+    }
+    return acc;
 }
 
 pub fn expectOutputsEqual(actual: anytype, expected: @TypeOf(actual)) !void {
@@ -58,11 +84,9 @@ pub fn expectMonoidLaws(
     comptime C: type,
     comptime T: type,
     comptime is_commutative: bool,
+    source: anytype,
 ) !void {
     comptime types.assertCombinator(C);
-
-    var prng = std.Random.DefaultPrng.init(0xdead_beef);
-    const random = prng.random();
 
     const empty = C.init();
 
@@ -71,43 +95,37 @@ pub fn expectMonoidLaws(
     empty_merged.merge(&empty);
     try expectOutputsEqual(empty_merged.finalize(), empty.finalize());
 
-    for (0..64) |_| {
-        var a = C.init();
-        var b = C.init();
-        var c = C.init();
+    const a = fillAccumulator(C, T, source);
+    const b = fillAccumulator(C, T, source);
+    const c = fillAccumulator(C, T, source);
 
-        a.update(drawValue(T, random));
-        b.update(drawValue(T, random));
-        c.update(drawValue(T, random));
+    // Left identity: merge(empty, a) == a
+    var left_id = C.init();
+    left_id.merge(&a);
+    try expectOutputsEqual(left_id.finalize(), a.finalize());
 
-        // Left identity: merge(empty, a) == a
-        var left_id = C.init();
-        left_id.merge(&a);
-        try expectOutputsEqual(left_id.finalize(), a.finalize());
+    // Right identity: merge(a, empty) == a
+    var right_id = a;
+    right_id.merge(&empty);
+    try expectOutputsEqual(right_id.finalize(), a.finalize());
 
-        // Right identity: merge(a, empty) == a
-        var right_id = a;
-        right_id.merge(&empty);
-        try expectOutputsEqual(right_id.finalize(), a.finalize());
+    // Associativity: merge(merge(a, b), c) == merge(a, merge(b, c))
+    var lhs = a;
+    lhs.merge(&b);
+    lhs.merge(&c);
 
-        // Associativity: merge(merge(a, b), c) == merge(a, merge(b, c))
-        var lhs = a;
-        lhs.merge(&b);
-        lhs.merge(&c);
+    var bc = b;
+    bc.merge(&c);
+    var rhs = a;
+    rhs.merge(&bc);
+    try expectOutputsEqual(lhs.finalize(), rhs.finalize());
 
-        var bc = b;
-        bc.merge(&c);
-        var rhs = a;
-        rhs.merge(&bc);
-        try expectOutputsEqual(lhs.finalize(), rhs.finalize());
-
-        if (is_commutative) {
-            // Commutativity: merge(a, b) == merge(b, a)
-            var ab = a;
-            ab.merge(&b);
-            var ba = b;
-            ba.merge(&a);
-            try expectOutputsEqual(ab.finalize(), ba.finalize());
-        }
+    if (is_commutative) {
+        // Commutativity: merge(a, b) == merge(b, a)
+        var ab = a;
+        ab.merge(&b);
+        var ba = b;
+        ba.merge(&a);
+        try expectOutputsEqual(ab.finalize(), ba.finalize());
     }
 }
