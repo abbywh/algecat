@@ -13,7 +13,7 @@ const sample_strings = [_][]const u8{
 };
 
 /// Draws one byte from either `std.Random` (property tests) or
-/// `*std.testing.Smith` (fuzz tests), resolved at compile time.
+/// `*std.testing.Smith` (fuzz tests)
 pub fn drawByte(source: anytype) u8 {
     return switch (@TypeOf(source)) {
         std.Random => source.int(u8),
@@ -77,6 +77,15 @@ pub fn expectOutputsEqual(actual: anytype, expected: @TypeOf(actual)) !void {
             try expectOutputsEqual(actual.?, expected.?);
         },
         else => try std.testing.expectEqual(expected, actual),
+    }
+}
+
+/// Runs `check(random)` for `iterations` using `std.testing.random_seed`.
+pub fn runProperty(comptime iterations: usize, comptime check: anytype) !void {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+    for (0..iterations) |_| {
+        try check(random);
     }
 }
 

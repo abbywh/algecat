@@ -75,20 +75,18 @@ pub fn Global(comptime op: Op, comptime T: type) type {
     };
 }
 
-test "Global strategy satisfies combinator contract and monoid laws (property)" {
-    @setEvalBranchQuota(10_000);
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
-    const random = prng.random();
+fn checkGlobalMonoidLaws(comptime op: Op, comptime T: type, source: anytype) !void {
+    const G = comptime Global(op, T);
+    comptime types.assertCombinator(G);
+    try laws.expectMonoidLaws(G, T, comptime op.isCommutative(), source);
+}
 
-    inline for (std.enums.values(Op)) |op| {
-        inline for (comptime op.supportedTypes()) |T| {
-            const G = comptime Global(op, T);
-            comptime types.assertCombinator(G);
-            for (0..64) |_| {
-                try laws.expectMonoidLaws(G, T, comptime op.isCommutative(), random);
-            }
-        }
-    }
+fn checkAllGlobalMonoidLaws(source: anytype) !void {
+    try Op.forEachType(checkGlobalMonoidLaws, source);
+}
+
+test "Global strategy satisfies combinator contract and monoid laws (property)" {
+    try laws.runProperty(64, checkAllGlobalMonoidLaws);
 }
 
 test "Global strategy satisfies combinator contract and monoid laws (fuzz)" {
@@ -96,24 +94,47 @@ test "Global strategy satisfies combinator contract and monoid laws (fuzz)" {
 }
 
 fn fuzzGlobalMonoidLaws(_: void, smith: *std.testing.Smith) !void {
-    @setEvalBranchQuota(10_000);
-    inline for (std.enums.values(Op)) |op| {
-        inline for (comptime op.supportedTypes()) |T| {
-            const G = comptime Global(op, T);
-            comptime types.assertCombinator(G);
-            try laws.expectMonoidLaws(G, T, comptime op.isCommutative(), smith);
+    try checkAllGlobalMonoidLaws(smith);
+}
+
+fn checkGlobalMatchesRawPair(comptime op: Op, comptime T: type, source: anytype) !void {
+    const C = comptime op.Combinator(T);
+    const G = comptime Global(op, T);
+
+    var values: [8]T = undefined;
+    for (&values) |*slot| {
+        slot.* = laws.drawValue(T, source);
+    }
+    const bitmap_bytes = [_]u8{laws.drawByte(source)};
+    const validity: ValidityBitmap = .{ .bytes = &bitmap_bytes };
+
+    // Non-null: raw combinator vs. Global.updateColumn.
+    var raw_all = C.init();
+    for (values) |value| {
+        raw_all.update(value);
+    }
+    var global_all = G.init();
+    global_all.updateColumn(&values);
+    try laws.expectOutputsEqual(global_all.finalize(), raw_all.finalize());
+
+    // Nullable: raw combinator skipping nulls vs. Global.updateColumnNullable.
+    var raw_null = C.init();
+    for (values, 0..) |value, index| {
+        if (validity.isValid(index)) {
+            raw_null.update(value);
         }
     }
+    var global_null = G.init();
+    global_null.updateColumnNullable(&values, validity);
+    try laws.expectOutputsEqual(global_null.finalize(), raw_null.finalize());
+}
+
+fn checkGlobalMatchesRaw(source: anytype) !void {
+    try Op.forEachType(checkGlobalMatchesRawPair, source);
 }
 
 test "Global strategy matches raw combinator output (property)" {
-    @setEvalBranchQuota(10_000);
-    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
-    const random = prng.random();
-
-    for (0..64) |_| {
-        try checkGlobalMatchesRaw(random);
-    }
+    try laws.runProperty(64, checkGlobalMatchesRaw);
 }
 
 test "Global strategy matches raw combinator output (fuzz)" {
@@ -122,41 +143,4 @@ test "Global strategy matches raw combinator output (fuzz)" {
 
 fn fuzzGlobalMatchesRaw(_: void, smith: *std.testing.Smith) !void {
     try checkGlobalMatchesRaw(smith);
-}
-
-fn checkGlobalMatchesRaw(source: anytype) !void {
-    @setEvalBranchQuota(10_000);
-    inline for (std.enums.values(Op)) |op| {
-        inline for (comptime op.supportedTypes()) |T| {
-            const C = comptime op.Combinator(T);
-            const G = comptime Global(op, T);
-
-            var values: [8]T = undefined;
-            for (&values) |*slot| {
-                slot.* = laws.drawValue(T, source);
-            }
-            const bitmap_bytes = [_]u8{laws.drawByte(source)};
-            const validity: ValidityBitmap = .{ .bytes = &bitmap_bytes };
-
-            // Non-null: raw combinator vs. Global.updateColumn.
-            var raw_all = C.init();
-            for (values) |value| {
-                raw_all.update(value);
-            }
-            var global_all = G.init();
-            global_all.updateColumn(&values);
-            try laws.expectOutputsEqual(global_all.finalize(), raw_all.finalize());
-
-            // Nullable: raw combinator skipping nulls vs. Global.updateColumnNullable.
-            var raw_null = C.init();
-            for (values, 0..) |value, index| {
-                if (validity.isValid(index)) {
-                    raw_null.update(value);
-                }
-            }
-            var global_null = G.init();
-            global_null.updateColumnNullable(&values, validity);
-            try laws.expectOutputsEqual(global_null.finalize(), raw_null.finalize());
-        }
-    }
 }
