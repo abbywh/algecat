@@ -18,7 +18,7 @@ pub fn isNumeric(comptime T: type) bool {
 }
 
 pub fn assertNumeric(comptime T: type) void {
-    if (!isNumeric(T)) {
+    if (comptime !isNumeric(T)) {
         @compileError("expected a supported numeric type, got " ++ @typeName(T));
     }
 }

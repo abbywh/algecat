@@ -49,7 +49,7 @@ test "all ops obey monoid laws" {
         // only draw for legal combos
         inline for (comptime op.supportedTypes()) |T| {
             const C = comptime op.Combinator(T);
-            laws.expectMonoidLaws(C, T);
+            try laws.expectMonoidLaws(C, T);
         }
     }
 }

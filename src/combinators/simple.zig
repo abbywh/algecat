@@ -58,8 +58,9 @@ pub fn Average(comptime T: type) type {
             self.state.count += other.state.count;
         }
 
-        pub fn finalize(self: *const Self) T {
-            return self.state.sum / self.state.count;
+        pub fn finalize(self: *const Self) ?f64 {
+            if (self.state.count == 0) return null;
+            return types.toF64(T, self.state.sum) / @as(f64, @floatFromInt(self.state.count));
         }
     };
 }
