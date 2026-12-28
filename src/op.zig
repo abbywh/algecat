@@ -8,10 +8,16 @@ pub const Op = enum {
     sum,
     average,
     count,
+    min,
+    max,
+    first,
+    last,
+    variance,
 
     const Spec = struct {
         input_types: []const type,
         impl: fn (comptime type) type,
+        is_commutative: bool,
     };
 
     //builds the implementation per datatype
@@ -20,14 +26,42 @@ pub const Op = enum {
             .sum => .{
                 .input_types = &types.numeric_types,
                 .impl = simple.Sum,
+                .is_commutative = true,
             },
             .average => .{
                 .input_types = &types.numeric_types,
                 .impl = simple.Average,
+                .is_commutative = true,
             },
             .count => .{
                 .input_types = &types.legal_input_types,
                 .impl = simple.Count,
+                .is_commutative = true,
+            },
+            .min => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Min,
+                .is_commutative = true,
+            },
+            .max => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Max,
+                .is_commutative = true,
+            },
+            .first => .{
+                .input_types = &types.legal_input_types,
+                .impl = simple.First,
+                .is_commutative = false,
+            },
+            .last => .{
+                .input_types = &types.legal_input_types,
+                .impl = simple.Last,
+                .is_commutative = false,
+            },
+            .variance => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Variance,
+                .is_commutative = true,
             },
         };
     }
@@ -42,6 +76,10 @@ pub const Op = enum {
     pub fn supportedTypes(comptime self: Op) []const type {
         return self.spec().input_types;
     }
+
+    pub fn isCommutative(comptime self: Op) bool {
+        return self.spec().is_commutative;
+    }
 };
 
 test "all ops obey monoid laws" {
@@ -49,7 +87,7 @@ test "all ops obey monoid laws" {
         // only draw for legal combos
         inline for (comptime op.supportedTypes()) |T| {
             const C = comptime op.Combinator(T);
-            try laws.expectMonoidLaws(C, T);
+            try laws.expectMonoidLaws(C, T, comptime op.isCommutative());
         }
     }
 }

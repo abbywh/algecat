@@ -37,6 +37,10 @@ pub fn drawValue(comptime T: type, random: std.Random) T {
 
 pub fn expectOutputsEqual(actual: anytype, expected: @TypeOf(actual)) !void {
     const Out = @TypeOf(actual);
+    if (Out == []const u8) {
+        try std.testing.expectEqualStrings(expected, actual);
+        return;
+    }
     switch (@typeInfo(Out)) {
         .float => try std.testing.expectApproxEqRel(expected, actual, 1e-6),
         .optional => {
@@ -50,7 +54,11 @@ pub fn expectOutputsEqual(actual: anytype, expected: @TypeOf(actual)) !void {
     }
 }
 
-pub fn expectMonoidLaws(comptime C: type, comptime T: type) !void {
+pub fn expectMonoidLaws(
+    comptime C: type,
+    comptime T: type,
+    comptime is_commutative: bool,
+) !void {
     comptime types.assertCombinator(C);
 
     var prng = std.Random.DefaultPrng.init(0xdead_beef);
@@ -93,11 +101,13 @@ pub fn expectMonoidLaws(comptime C: type, comptime T: type) !void {
         rhs.merge(&bc);
         try expectOutputsEqual(lhs.finalize(), rhs.finalize());
 
-        // Commutativity: merge(a, b) == merge(b, a)
-        var ab = a;
-        ab.merge(&b);
-        var ba = b;
-        ba.merge(&a);
-        try expectOutputsEqual(ab.finalize(), ba.finalize());
+        if (is_commutative) {
+            // Commutativity: merge(a, b) == merge(b, a)
+            var ab = a;
+            ab.merge(&b);
+            var ba = b;
+            ba.merge(&a);
+            try expectOutputsEqual(ab.finalize(), ba.finalize());
+        }
     }
 }

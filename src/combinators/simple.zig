@@ -88,3 +88,176 @@ pub fn Count(comptime T: type) type {
         }
     };
 }
+
+pub fn Min(comptime T: type) type {
+    types.assertNumeric(T);
+
+    return struct {
+        const Self = @This();
+
+        state: ?T,
+
+        pub fn init() Self {
+            return .{ .state = null };
+        }
+
+        pub fn update(self: *Self, value: T) void {
+            if (self.state) |current| {
+                self.state = @min(current, value);
+            } else {
+                self.state = value;
+            }
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            if (other.state) |other_value| {
+                self.update(other_value);
+            }
+        }
+
+        pub fn finalize(self: *const Self) ?T {
+            return self.state;
+        }
+    };
+}
+
+pub fn Max(comptime T: type) type {
+    types.assertNumeric(T);
+
+    return struct {
+        const Self = @This();
+
+        state: ?T,
+
+        pub fn init() Self {
+            return .{ .state = null };
+        }
+
+        pub fn update(self: *Self, value: T) void {
+            if (self.state) |current| {
+                self.state = @max(current, value);
+            } else {
+                self.state = value;
+            }
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            if (other.state) |other_value| {
+                self.update(other_value);
+            }
+        }
+
+        pub fn finalize(self: *const Self) ?T {
+            return self.state;
+        }
+    };
+}
+
+pub fn First(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        state: ?T,
+
+        pub fn init() Self {
+            return .{ .state = null };
+        }
+
+        pub fn update(self: *Self, value: T) void {
+            if (self.state == null) {
+                self.state = value;
+            }
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            if (self.state == null) {
+                self.state = other.state;
+            }
+        }
+
+        pub fn finalize(self: *const Self) ?T {
+            return self.state;
+        }
+    };
+}
+
+pub fn Last(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        state: ?T,
+
+        pub fn init() Self {
+            return .{ .state = null };
+        }
+
+        pub fn update(self: *Self, value: T) void {
+            self.state = value;
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            if (other.state != null) {
+                self.state = other.state;
+            }
+        }
+
+        pub fn finalize(self: *const Self) ?T {
+            return self.state;
+        }
+    };
+}
+
+pub fn Variance(comptime T: type) type {
+    types.assertNumeric(T);
+
+    return struct {
+        const Self = @This();
+
+        // Welford/Chan parallel variance state: (count, mean, sum of squared deviations).
+        const VarianceIR = struct {
+            count: u64,
+            mean: f64,
+            m2: f64,
+
+            pub const empty: VarianceIR = .{ .count = 0, .mean = 0.0, .m2 = 0.0 };
+        };
+
+        state: VarianceIR,
+
+        pub fn init() Self {
+            return .{ .state = VarianceIR.empty };
+        }
+
+        pub fn update(self: *Self, value: T) void {
+            const x = types.toF64(T, value);
+            self.state.count += 1;
+            const delta = x - self.state.mean;
+            self.state.mean += delta / @as(f64, @floatFromInt(self.state.count));
+            const delta2 = x - self.state.mean;
+            self.state.m2 += delta * delta2;
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            if (other.state.count == 0) return;
+            if (self.state.count == 0) {
+                self.state = other.state;
+                return;
+            }
+
+            const n_a: f64 = @floatFromInt(self.state.count);
+            const n_b: f64 = @floatFromInt(other.state.count);
+            const n_total = self.state.count + other.state.count;
+            const n_total_f: f64 = @floatFromInt(n_total);
+
+            const delta = other.state.mean - self.state.mean;
+            self.state.count = n_total;
+            self.state.mean += delta * (n_b / n_total_f);
+            self.state.m2 += other.state.m2 + delta * delta * (n_a * n_b / n_total_f);
+        }
+
+        pub fn finalize(self: *const Self) ?f64 {
+            if (self.state.count == 0) return null;
+            return self.state.m2 / @as(f64, @floatFromInt(self.state.count));
+        }
+    };
+}
