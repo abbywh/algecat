@@ -1,6 +1,6 @@
 const std = @import("std");
-const types = @import("../types.zig");
 
+const types = @import("../types.zig");
 
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
@@ -64,7 +64,6 @@ pub fn Average(comptime T: type) type {
     };
 }
 
-
 pub fn Count(comptime T: type) type {
     return struct {
         const Self = @This();
@@ -73,6 +72,18 @@ pub fn Count(comptime T: type) type {
         pub fn init() Self {
             return .{ .state = 0 };
         }
-    }
 
+        pub fn update(self: *Self, value: T) void {
+            _ = value;
+            self.state += 1;
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            self.state += other.state;
+        }
+
+        pub fn finalize(self: *const Self) u64 {
+            return self.state;
+        }
+    };
 }

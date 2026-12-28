@@ -1,10 +1,7 @@
-pub const std = @import("std.zig");
-pub const types = @import("types.zig");
-pub const simple = @import("combinators/simple.zig");
+const std = @import("std");
 
-pub const Sum = simple.Sum;
-pub const Average = simple.Average;
-pub const assertCombinator = types.assertCombinator;
+pub const op = @import("op.zig");
+pub const Op = op.Op;
 
 test {
     std.testing.refAllDecls(@This());

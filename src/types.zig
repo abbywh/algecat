@@ -1,7 +1,7 @@
 // src/types.zig
 pub const numeric_types = [_]type{
-    i8, i16, i32, i64,
-    u8, u16, u32, u64,
+    i8,  i16, i32, i64,
+    u8,  u16, u32, u64,
     f32, f64,
 };
 
@@ -10,11 +10,17 @@ pub const legal_input_types = numeric_types ++ [_]type{
     []const u8,
 };
 
-pub fn assertNumeric(comptime T: type) void {
+pub fn isNumeric(comptime T: type) bool {
     inline for (numeric_types) |Allowed| {
-        if (T == Allowed) return;
+        if (T == Allowed) return true;
     }
-    @compileError("expected a supported numeric type, got " ++ @typeName(T)),
+    return false;
+}
+
+pub fn assertNumeric(comptime T: type) void {
+    if (!isNumeric(T)) {
+        @compileError("expected a supported numeric type, got " ++ @typeName(T));
+    }
 }
 
 pub fn toF64(comptime T: type, value: T) f64 {
