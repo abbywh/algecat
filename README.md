@@ -28,4 +28,4 @@ There's very little I can do to stop you from cloning my code.
 
 That said, I do not support ICE, the mass genocide of Palestinians, DHS's surveliance state targeting LGBTQ+ folk, or the crimes against humanity that many tech companies have helped purpotrate.
 
-If you support these things, or work for a company that does, please do not clone my code and use it in your project. I would revoke licensing to you if I could, and will do so if justice ever arises for the Open Source community.
+If you support these things, or work for a company that does, please do not clone my code and use it in your project. I would revoke licensing to you if I could, and will do so if copywrite law eventually allows for such.
