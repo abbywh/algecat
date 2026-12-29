@@ -8,9 +8,79 @@ const simple = @import("combinators/simple.zig");
 const laws = @import("laws.zig");
 const types = @import("types.zig");
 
+/// Primitive single-column aggregates that own state and read data or validity masks directly.
+pub const BaseOp = enum {
+    sum,
+    count,
+    min,
+    max,
+    variance,
+
+    pub const Spec = struct {
+        input_types: []const type,
+        impl: fn (comptime type) type,
+        reads_values: bool,
+        is_commutative: bool,
+    };
+
+    pub fn spec(comptime self: BaseOp) Spec {
+        return switch (self) {
+            .sum => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Sum,
+                .reads_values = true,
+                .is_commutative = true,
+            },
+            .count => .{
+                .input_types = &types.legal_input_types,
+                .impl = simple.Count,
+                .reads_values = false,
+                .is_commutative = true,
+            },
+            .min => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Min,
+                .reads_values = true,
+                .is_commutative = true,
+            },
+            .max => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Max,
+                .reads_values = true,
+                .is_commutative = true,
+            },
+            .variance => .{
+                .input_types = &types.numeric_types,
+                .impl = simple.Variance,
+                .reads_values = true,
+                .is_commutative = true,
+            },
+        };
+    }
+
+    pub fn Combinator(comptime self: BaseOp, comptime T: type) type {
+        const C = self.spec().impl(T);
+        types.assertCombinator(C);
+        return C;
+    }
+
+    pub fn supportedTypes(comptime self: BaseOp) []const type {
+        return self.spec().input_types;
+    }
+
+    pub fn readsValues(comptime self: BaseOp) bool {
+        return self.spec().reads_values;
+    }
+
+    pub fn isCommutative(comptime self: BaseOp) bool {
+        return self.spec().is_commutative;
+    }
+};
+
+/// Public aggregate operations. Each op maps to one or more `BaseOp` dependencies so fused
+/// execution can share state and pass over Arrow buffers once.
 pub const Op = enum {
     sum,
-    average,
     count,
     min,
     max,
@@ -18,44 +88,50 @@ pub const Op = enum {
 
     const Spec = struct {
         input_types: []const type,
+        deps: []const BaseOp,
         impl: fn (comptime type) type,
         is_commutative: bool,
     };
 
-    //builds the implementation per datatype
+    // Builds the implementation and base-op dependencies per datatype.
     pub fn spec(comptime self: Op) Spec {
         return switch (self) {
             .sum => .{
                 .input_types = &types.numeric_types,
+                .deps = &.{.sum},
                 .impl = simple.Sum,
-                .is_commutative = true,
-            },
-            .average => .{
-                .input_types = &types.numeric_types,
-                .impl = simple.Average,
                 .is_commutative = true,
             },
             .count => .{
                 .input_types = &types.legal_input_types,
+                .deps = &.{.count},
                 .impl = simple.Count,
                 .is_commutative = true,
             },
             .min => .{
                 .input_types = &types.numeric_types,
+                .deps = &.{.min},
                 .impl = simple.Min,
                 .is_commutative = true,
             },
             .max => .{
                 .input_types = &types.numeric_types,
+                .deps = &.{.max},
                 .impl = simple.Max,
                 .is_commutative = true,
             },
             .variance => .{
                 .input_types = &types.numeric_types,
+                .deps = &.{.variance},
                 .impl = simple.Variance,
                 .is_commutative = true,
             },
         };
+    }
+
+    /// Returns the base-op dependencies for this op.
+    pub fn deps(comptime self: Op) []const BaseOp {
+        return self.spec().deps;
     }
 
     pub fn Combinator(comptime self: Op, comptime T: type) type {
@@ -145,6 +221,31 @@ pub const Op = enum {
         unreachable;
     }
 };
+
+/// Expands all `op.deps()` and deduplicates shared `BaseOp`s, preserving first-seen order.
+pub fn dedupeBaseOps(comptime ops: []const Op) []const BaseOp {
+    comptime {
+        var unique: [std.enums.values(BaseOp).len]BaseOp = undefined;
+        var count: usize = 0;
+        for (ops) |op| {
+            for (op.deps()) |base| {
+                var seen = false;
+                for (unique[0..count]) |existing| {
+                    if (existing == base) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    unique[count] = base;
+                    count += 1;
+                }
+            }
+        }
+        const final = unique[0..count].*;
+        return &final;
+    }
+}
 
 fn checkOpMonoidLaws(comptime op: Op, comptime T: type, source: anytype) !void {
     const C = comptime op.Combinator(T);
@@ -262,4 +363,17 @@ test "Op.updateFromArrowWithSchema dispatches on ARROW_FLAG_NULLABLE" {
     var sum_nullable = Op.sum.Combinator(i32).init();
     Op.sum.updateFromArrowWithSchema(i32, &sum_nullable, &nullable_schema, &nullable_array);
     try std.testing.expectEqual(@as(i32, 7), sum_nullable.finalize());
+}
+
+test "dedupeBaseOps removes duplicate and overlapping base ops" {
+    try std.testing.expectEqualSlices(
+        BaseOp,
+        &.{.sum},
+        comptime dedupeBaseOps(&.{ .sum, .sum }),
+    );
+    try std.testing.expectEqualSlices(
+        BaseOp,
+        &.{ .sum, .count, .min },
+        comptime dedupeBaseOps(&.{ .sum, .count, .sum, .min, .count }),
+    );
 }

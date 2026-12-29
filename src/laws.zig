@@ -66,7 +66,7 @@ pub const FillArrowOptions = struct {
 
 pub fn valuePolicyForOp(comptime op: anytype) ValuePolicy {
     return switch (op) {
-        .sum, .average => .bounded_sum,
+        .sum => .bounded_sum,
         else => .full_range,
     };
 }
@@ -862,6 +862,15 @@ pub fn expectOutputsEqualForInput(
                 return;
             }
             try expectOutputsEqualForInput(InputT, actual.?, expected.?);
+        },
+        .@"struct" => |info| {
+            inline for (info.field_names) |field_name| {
+                try expectOutputsEqualForInput(
+                    InputT,
+                    @field(actual, field_name),
+                    @field(expected, field_name),
+                );
+            }
         },
         else => try std.testing.expectEqual(expected, actual),
     }

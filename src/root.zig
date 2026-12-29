@@ -1,8 +1,11 @@
 const std = @import("std");
 
 pub const op = @import("op.zig");
+pub const BaseOp = op.BaseOp;
 pub const Op = op.Op;
 pub const arrow = @import("arrow.zig");
+pub const fused = @import("combinators/fused.zig");
+pub const Fused = fused.Fused;
 
 test {
     std.testing.refAllDecls(@This());
