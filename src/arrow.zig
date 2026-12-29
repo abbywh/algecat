@@ -1,6 +1,10 @@
 //! Arrow C Data Interface ABI definitions.
 //! Spec: https://arrow.apache.org/docs/format/CDataInterface.html
 
+/// Arrow schema flag indicating that the array may contain null values.
+/// Spec: https://arrow.apache.org/docs/format/CDataInterface.html#the-arrowschema-structure
+pub const ARROW_FLAG_NULLABLE: i64 = 1 << 1;
+
 /// Arrow C Data Interface schema descriptor.
 /// https://arrow.apache.org/docs/format/CDataInterface.html#the-arrowschema-structure
 pub const ArrowSchema = extern struct {
@@ -22,6 +26,10 @@ pub const ArrowSchema = extern struct {
     release: ?*const fn (*ArrowSchema) callconv(.c) void,
     /// Opaque producer-owned state used by `release`.
     private_data: ?*anyopaque,
+
+    pub fn isNullable(self: *const ArrowSchema) bool {
+        return (self.flags & ARROW_FLAG_NULLABLE) != 0;
+    }
 };
 
 /// Arrow C Data Interface array descriptor.

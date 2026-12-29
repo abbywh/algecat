@@ -46,7 +46,9 @@ pub fn assertCombinator(comptime C: type) void {
     }
     if (!@hasDecl(C, "updateFromArrow")) {
         @compileError(
-            @typeName(C) ++ " must declare pub fn updateFromArrow(*Self, *const ArrowArray) void",
+            @typeName(C) ++
+                " must declare pub fn updateFromArrow(*Self, comptime bool, " ++
+                "*const ArrowArray) void",
         );
     }
     if (!@hasDecl(C, "merge")) {
@@ -85,13 +87,20 @@ pub fn assertCombinator(comptime C: type) void {
     }
 
     const arrow_info = @typeInfo(@TypeOf(C.updateFromArrow));
-    if (arrow_info != .@"fn" or arrow_info.@"fn".param_types.len != 2) {
-        @compileError(@typeName(C) ++ ".updateFromArrow must take (*Self, *const ArrowArray)");
+    if (arrow_info != .@"fn" or arrow_info.@"fn".param_types.len != 3) {
+        @compileError(
+            @typeName(C) ++
+                ".updateFromArrow must take (*Self, comptime bool, *const ArrowArray)",
+        );
     }
     if (arrow_info.@"fn".param_types[0] != *C or
-        arrow_info.@"fn".param_types[1] != *const ArrowArray)
+        arrow_info.@"fn".param_types[1] != bool or
+        arrow_info.@"fn".param_types[2] != *const ArrowArray)
     {
-        @compileError(@typeName(C) ++ ".updateFromArrow must take (*Self, *const ArrowArray)");
+        @compileError(
+            @typeName(C) ++
+                ".updateFromArrow must take (*Self, comptime bool, *const ArrowArray)",
+        );
     }
     if (arrow_info.@"fn".return_type != void) {
         @compileError(@typeName(C) ++ ".updateFromArrow must return void");
