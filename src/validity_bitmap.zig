@@ -26,6 +26,86 @@ pub const ValidityBitmap = struct {
     pub fn countValid(self: ValidityBitmap, len: usize) u64 {
         return countSetBits(self.bytes, self.offset, len);
     }
+
+    pub fn chunks(self: ValidityBitmap, len: usize) ChunkIterator {
+        return ChunkIterator.init(self, len);
+    }
+};
+
+pub const Chunk = struct {
+    /// Starting index in the logical values slice (0-based).
+    start: usize,
+    /// Number of logical rows covered by this chunk (`1..8`).
+    len: usize,
+    /// LSB-first validity bits; bit `i` (`i < len`) is 1 when row `start + i` is valid.
+    /// Bits at `i >= len` are always cleared to 0.
+    mask: u8,
+};
+
+pub const ChunkIterator = struct {
+    ptr: [*]const u8,
+    head_bit_offset: u3,
+    index: usize,
+    remaining: usize,
+
+    pub fn init(bitmap: ValidityBitmap, len: usize) ChunkIterator {
+        return .{
+            .ptr = bitmap.bytes + (bitmap.offset >> 3),
+            .head_bit_offset = @intCast(bitmap.offset & 7),
+            .index = 0,
+            .remaining = len,
+        };
+    }
+
+    pub fn next(self: *ChunkIterator) ?Chunk {
+        if (self.remaining == 0) return null;
+
+        if (self.head_bit_offset != 0) {
+            const head_bits_available: usize = 8 - @as(usize, self.head_bit_offset);
+            const take = @min(self.remaining, head_bits_available);
+            assert(take >= 1);
+            assert(take <= 7);
+
+            const shifted = self.ptr[0] >> self.head_bit_offset;
+            const low_mask: u8 = (@as(u8, 1) << @intCast(take)) - 1;
+            const chunk: Chunk = .{
+                .start = 0,
+                .len = take,
+                .mask = shifted & low_mask,
+            };
+            self.ptr += 1;
+            self.head_bit_offset = 0;
+            self.index += take;
+            self.remaining -= take;
+            return chunk;
+        }
+
+        if (self.remaining >= 8) {
+            const chunk: Chunk = .{
+                .start = self.index,
+                .len = 8,
+                .mask = self.ptr[0],
+            };
+            self.ptr += 1;
+            self.index += 8;
+            self.remaining -= 8;
+            return chunk;
+        }
+
+        const take = self.remaining;
+        assert(take >= 1);
+        assert(take <= 7);
+        const low_mask: u8 = (@as(u8, 1) << @intCast(take)) - 1;
+        const chunk: Chunk = .{
+            .start = self.index,
+            .len = take,
+            .mask = self.ptr[0] & low_mask,
+        };
+        self.ptr += 1;
+        self.index += take;
+        self.remaining = 0;
+        return chunk;
+    }
 };
 
 fn countSetBits(bytes: [*]const u8, bit_offset: usize, bit_len: usize) u64 {
@@ -153,4 +233,37 @@ test "countValid ignores poisoned bits outside slice bounds" {
     var single_byte: [1]u8 = .{0b1110_0111};
     const sub: ValidityBitmap = .{ .bytes = &single_byte, .offset = 3 };
     try std.testing.expectEqual(@as(u64, 0), sub.countValid(2));
+}
+
+test "chunks matches isValid across offsets, lengths, and poisoned bits" {
+    var bytes: [32]u8 = @splat(0xFF);
+    for (&bytes, 0..) |*byte, i| {
+        byte.* = @truncate((i *% 73) ^ 0xA5);
+    }
+
+    const offsets = [_]usize{ 0, 1, 3, 7, 8, 9, 15, 63, 64 };
+    const lengths = [_]usize{ 0, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 65, 128 };
+
+    for (offsets) |offset| {
+        for (lengths) |len| {
+            const bitmap: ValidityBitmap = .{ .bytes = &bytes, .offset = offset };
+            var iter = bitmap.chunks(len);
+            var seen: usize = 0;
+            while (iter.next()) |chunk| {
+                try std.testing.expectEqual(seen, chunk.start);
+                try std.testing.expect(chunk.len >= 1 and chunk.len <= 8);
+                if (chunk.len < 8) {
+                    const valid_bits: u8 = (@as(u8, 1) << @intCast(chunk.len)) - 1;
+                    try std.testing.expectEqual(@as(u8, 0), chunk.mask & ~valid_bits);
+                }
+                for (0..chunk.len) |i| {
+                    const expected = bitmap.isValid(chunk.start + i);
+                    const actual = ((chunk.mask >> @intCast(i)) & 1) == 1;
+                    try std.testing.expectEqual(expected, actual);
+                }
+                seen += chunk.len;
+            }
+            try std.testing.expectEqual(len, seen);
+        }
+    }
 }
