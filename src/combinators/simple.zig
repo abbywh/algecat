@@ -151,7 +151,9 @@ pub fn Count(comptime T: type) type {
     };
 }
 
-pub fn Min(comptime T: type) type {
+const Extremum = enum { min, max };
+
+fn ExtremumCombinator(comptime T: type, comptime kind: Extremum) type {
     types.assertNumeric(T);
 
     return struct {
@@ -165,7 +167,7 @@ pub fn Min(comptime T: type) type {
 
         pub fn update(self: *Self, value: T) void {
             if (self.state) |current| {
-                self.state = @min(current, value);
+                self.state = if (kind == .min) @min(current, value) else @max(current, value);
             } else {
                 self.state = value;
             }
@@ -195,48 +197,12 @@ pub fn Min(comptime T: type) type {
     };
 }
 
+pub fn Min(comptime T: type) type {
+    return ExtremumCombinator(T, .min);
+}
+
 pub fn Max(comptime T: type) type {
-    types.assertNumeric(T);
-
-    return struct {
-        const Self = @This();
-
-        state: ?T,
-
-        pub fn init() Self {
-            return .{ .state = null };
-        }
-
-        pub fn update(self: *Self, value: T) void {
-            if (self.state) |current| {
-                self.state = @max(current, value);
-            } else {
-                self.state = value;
-            }
-        }
-
-        pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaults.bulkMerge(T, self, values);
-        }
-
-        pub fn updateFromArrow(
-            self: *Self,
-            comptime nullable: bool,
-            array: *const ArrowArray,
-        ) void {
-            defaults.updateFromArrow(T, nullable, self, array);
-        }
-
-        pub fn merge(self: *Self, other: *const Self) void {
-            if (other.state) |other_value| {
-                self.update(other_value);
-            }
-        }
-
-        pub fn finalize(self: *const Self) ?T {
-            return self.state;
-        }
-    };
+    return ExtremumCombinator(T, .max);
 }
 
 pub fn Variance(comptime T: type) type {
