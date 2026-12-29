@@ -40,7 +40,7 @@ I also hate debugging builds so I only choose langauges that have good build too
 
 I am a big JVM believer and think you should use it whenever possible. This rewrite is for a tiny last % of performance that will probably just be solved in the next 2-3 years.
 
-## Differences from Algebird
+# Differences from Algebird
 
 - **Aggregation strategies as a first-class layer:** Unlike Algebird, which leaves grouping,
   windowing, and scheduling to the surrounding engine (Scalding, Summingbird), Algecat
