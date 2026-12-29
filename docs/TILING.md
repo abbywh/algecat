@@ -1,30 +1,30 @@
 # Tiling Plan
 
-Tiling turns row/batch streams into fixed partial monoid states ("tiles" / panes / time buckets)
-that can be merged, cached, or re-windowed later without touching raw rows again.
+Tiling turns timestamped batch streams into fixed time-bucketed partial monoid states ("tiles")
+that can be merged, cached, or re-windowed across horizons (1h, 24h, 7d) without touching raw rows
+again.
 
 ## 3-Stage Pipeline
 
 ```mermaid
 graph LR
     A[Tile Producer] --> B[Combiners]
-    B --> C[Mergers]
+    B --> C[Reducers / Mergers]
 ```
 
-1. **Tile Producer** — slices logical input rows according to `TileSpec`. Knows nothing about
-   aggregates.
+1. **Tile Producer** — splits input rows into contiguous time-bucket runs according to
+   `TileSpec`. Knows nothing about aggregates or window width.
 2. **Combiners** *(built)* — fold each slice using `AggSpec` lowered to `Fused(T, ops)`.
-3. **Mergers** *(deferred)* — consume finished tiles (two-stack monoid queue, hopping windows, or
-   persisting tiles to a feature store).
+3. **Reducers / Mergers** *(deferred)* — consume finished tiles and apply window bounds such as
+   `max_width` (e.g. keep/fold the last 24 hourly tiles or 7 daily tiles).
 
 ---
 
 ## Core Specs (Zig)
 
 ```zig
-pub const TileSpec = union(enum) {
-    row_count: struct { tile_len: u64 },
-    // later: time_bucket: struct { bucket_len: i64 },
+pub const TileSpec = struct {
+    bucket_len_ns: i64, // > 0 (time length of each tile)
 };
 
 pub const AggSpec = struct {
@@ -33,48 +33,53 @@ pub const AggSpec = struct {
 };
 ```
 
+- **`TileSpec`** is runtime: changing `bucket_len_ns` does not instantiate a new compiled type.
+  Window width (`max_width`) lives on the **reducer/merger side**, not here.
 - **`AggSpec`** is comptime: lowers straight to `Fused(T, ops)` (deduplicated `BaseOp`s, full
   SIMD via `src/kernels/laned.zig` and `src/kernels/count.zig`).
-- **`TileSpec`** stays runtime: changing `tile_len` does not instantiate a new compiled type.
 - Tiling composes around any combinator instead of adding `tiled_*` variants to `Op` / `BaseOp`.
 
 ### Internal Mechanics (owned by algecat)
 
-- **Cross-batch state:** tracks `tile_id` and `filled` (`0 <= filled < tile_len`). With
-  `tile_len = 10`, feeding `7` rows then `6` rows yields:
-  - tile `0`: rows `[0, 7)` from batch 1 + rows `[0, 3)` from batch 2 (emits complete)
-  - tile `1`: rows `[3, 6)` from batch 2 (partial until next batch or `flush`)
+- **Bucket key:** `bucket_start_ns = @divFloor(ts, bucket_len_ns) * bucket_len_ns`.
+- **Cross-batch state:** tracks `current_bucket_start_ns: ?i64`. When a batch continues the same
+  bucket, it folds into the current tile state; when the bucket advances, it emits the completed
+  tile and resets the accumulator.
 - **Zero-copy Arrow slicing:** `ArrowArray.slice(start, len)` adjusts `offset` and `length`, sets
   **`null_count = if (parent.null_count == 0) 0 else -1`** (parent's positive count is invalid for
   a sub-slice), and sets **`release = null`** (parent keeps ownership).
-- **Row-frame windows** fall out when `tile_len = 1`.
 - **Empty batches** (`length == 0`) are no-ops.
 
 ```zig
 pub fn Tile(comptime C: type) type {
     return struct {
-        tile_id: u64,
+        bucket_start_ns: i64,
         state: C,
     };
 }
 ```
 
+### Edge Cases to Settle Before Coding Stage 1
+
+- **Ordering:** assume sorted timestamps per stream first (returning an error on regression), vs.
+  emitting separate partial tiles for out-of-order rows and letting Stage 3 merge them by
+  `bucket_start_ns`.
+- **Null timestamps:** drop vs. return error.
+- **Empty time gaps:** sparse emission (only emit buckets that saw at least one row).
+- **Units:** `i64` nanoseconds (`timestamp[ns]`), or unit-agnostic `i64` ticks where caller keeps
+  `ts` and `bucket_len` in matching units.
+
 ---
 
 ## C UX (`include/algecat.h`)
 
-Callers declare `TileSpec` and `AggSpec` once, push Arrow batches, and flush at end-of-stream.
-Algecat owns slicing, `null_count` / `release` safety, and resetting the accumulator between tiles.
+Callers declare `TileSpec` and `AggSpec` once, push timestamp + value Arrow arrays, and flush at
+end-of-stream. Algecat owns bucketing, slicing, `null_count` / `release` safety, and resetting the
+accumulator between tiles.
 
 ```c
-typedef enum {
-    ALGECAT_TILE_ROW_COUNT = 0,
-    /* later: ALGECAT_TILE_TIME_BUCKET = 1, */
-} algecat_tile_kind_t;
-
 typedef struct {
-    algecat_tile_kind_t kind;
-    uint64_t tile_len;
+    int64_t bucket_len_ns; /* > 0 */
 } algecat_tile_spec_t;
 
 typedef struct {
@@ -83,7 +88,7 @@ typedef struct {
 } algecat_agg_spec_t;
 
 typedef void (*algecat_on_tile_fn)(
-    uint64_t tile_id,
+    int64_t bucket_start_ns,
     const algecat_tile_t *tile, /* open question: opaque state handle vs finalized struct */
     void *ctx
 );
@@ -97,8 +102,10 @@ algecat_status_t algecat_tiler_create(
 
 algecat_status_t algecat_tiler_push_arrow(
     algecat_tiler_t *tiler,
-    const struct ArrowSchema *schema,
-    const struct ArrowArray *batch,
+    const struct ArrowSchema *ts_schema,
+    const struct ArrowArray *ts_batch,
+    const struct ArrowSchema *val_schema,
+    const struct ArrowArray *val_batch,
     algecat_on_tile_fn on_tile,
     void *ctx
 );
@@ -116,8 +123,7 @@ void algecat_tiler_destroy(algecat_tiler_t *tiler);
 
 ```c
 algecat_tile_spec_t tile_spec = {
-    .kind = ALGECAT_TILE_ROW_COUNT,
-    .tile_len = 1000,
+    .bucket_len_ns = 60LL * 1000 * 1000 * 1000, /* 1-minute tiles */
 };
 
 algecat_agg_spec_t agg_specs[] = {
@@ -130,7 +136,12 @@ algecat_tiler_t *tiler = NULL;
 algecat_tiler_create(&tiler, &tile_spec, agg_specs, 3);
 
 for (size_t i = 0; i < batch_count; i++) {
-    algecat_tiler_push_arrow(tiler, schema, &batches[i], on_tile, ctx);
+    algecat_tiler_push_arrow(
+        tiler,
+        ts_schema, &ts_batches[i],
+        val_schema, &val_batches[i],
+        on_tile, ctx
+    );
 }
 
 algecat_tiler_flush(tiler, on_tile, ctx);
@@ -150,20 +161,19 @@ algecat_tiler_destroy(tiler);
 
 ## Later Extensions
 
-- **Mergers (Stage 3):** consume `Tile(C)` with `merge` — two-stack monoid queue (amortized O(1)
-  slides without subtraction), hopping rings, or disk/KV sinks.
-- **`TimeTiler`:** adds `.time_bucket` to `TileSpec` with a timestamp column; still needs decisions
-  for out-of-order/late timestamps, null timestamps, and empty gaps between buckets.
+- **Reducers / Mergers (Stage 3):** consume `Tile(C)` with `merge` and own window bounds such as
+  `max_width` (two-stack monoid queue, ring buffers, or disk/KV sinks).
 - **Multi-column `AggSpec`:** add `col: usize` once `RecordBatch` lands.
 
 ---
 
 ## Test Plan for Stage 1
 
-- **Partition invariants:** contiguous row ranges, `len >= 1`, total rows match batch length,
-  `tile_id` advances strictly when a tile completes.
-- **Boundary & cross-batch cases:** `tile_len = 1`, `length = 0`, `length < tile_len`, exact
-  multiples, batches spanning 3+ tiles, single tile split across multiple batches, and `flush`.
+- **Bucket invariants:** `bucket_start_ns` is aligned to `bucket_len_ns` (including negative
+  timestamps via `@divFloor`), contiguous runs match bucket boundaries, total rows match batch
+  length.
+- **Boundary & cross-batch cases:** `length = 0`, single-row batch, bucket continuing across
+  batches, batch spanning 3+ buckets, sparse gaps, and `flush`.
 - **`ArrowArray.slice` safety:** `null_count == 0` stays `0`, `null_count > 0` becomes `-1`,
   `release == null`, poisoned values outside `[start, start + len)` never leak.
 - **End-to-end monoid check:** tile a multi-batch nullable Arrow stream with `Fused(T, ops)`, merge
