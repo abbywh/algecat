@@ -160,6 +160,19 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
 
 ---
 
+## 6. User-Facing Documentation
+
+- **Zig API docs:** Run `zig build docs` (or `std.Build` `getEmittedDocs()`) generated directly from `///` doc comments on `Op`, `arrow`, and combinators.
+- **C ABI reference:** Keep `include/algecat.h` self-documented with lifecycle, ownership, thread-safety, and nullability contracts.
+- **Guides & examples:** Short runnable examples covering:
+  - Row / slice ingestion (`update`, `bulkMerge`, `merge`, `finalize`).
+  - Zero-copy Arrow ingestion (`ArrowSchema` + `ArrowArray`, `ARROW_FLAG_NULLABLE`).
+  - Fused multi-op batches, windowing (`row-frame`, `sawtooth`, `hopping`), and grouped aggregation.
+  - Rust (`Accumulator`) and C++ RAII integration snippets.
+- **Aggregate catalog:** Table of supported `(Op, InputType)` pairs, output types, null semantics, invertibility, and SIMD/fast-path status.
+
+---
+
 ## Recommended Implementation Order
 
 1. **Same-column Multi-Op Fusion** (`FusedCombinator` + oracle tests) — immediate cache win, smallest ABI surface.
@@ -170,3 +183,4 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
 6. **Keyed / Grouped aggregation (`GROUP BY`)** — builds on `RecordBatch` and `FusedCombinator` with caller-provided allocator.
 7. **More aggregates** — chunked `Variance`/`StdDev`, `ArgMin`/`ArgMax`, `HyperLogLog`, `TDigest`, bool/string ops.
 8. **Rust / C++ API (C ABI boundary)** — stable `extern "C"` exports, `include/algecat.h`, and thin RAII / safe Rust wrappers.
+9. **User-facing docs** — generated Zig docs, C ABI header docs, runnable examples, and aggregate catalog.
