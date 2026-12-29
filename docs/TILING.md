@@ -8,8 +8,8 @@ graph LR
     TS[col: ts] --> T[tile: 1h]
     VAL[col: val] --> A[agg: sum, count, min]
     A --> T
-    T --> W1[window: 24h]
-    T --> W2[window: 7d]
+    T -- on_run_change --> W1[window: 24h]
+    T -- on_close --> S[archive sink]
 ```
 
 ## Node Kinds
@@ -17,14 +17,27 @@ graph LR
 1. **`col`** — a typed input column (`ts: i64`, `val: f64`).
 2. **`agg`** *(built)* — `Op`s over a column node; lowers to `Fused(T, ops)` and the stateless
    kernels in `src/kernels/laned.zig` and `src/kernels/count.zig`.
-3. **`tile`** *(next)* — time-buckets an `agg` node by a timestamp column node (`bucket_len_ns`).
-   Knows nothing about window width.
+3. **`tile`** *(next)* — defines time buckets (`bucket_len`, optional `allowed_lateness`) over an
+   `agg` node and a timestamp column node. Knows nothing about window width or emission timing.
 4. **`window` / reduce** *(deferred)* — consumes a `tile` node and applies `max_width` (e.g. last
    24 hourly tiles, last 7 daily tiles).
 
-Edges are simply references to upstream nodes. Fan-out is free: one `hourly` tile node can feed
-both `last_24h` and `last_7d` without re-reading raw rows, and multiple `agg` nodes referencing the
-same column deduplicate shared `BaseOp`s during lowering.
+## Edges & `EmitPolicy`
+
+Edges reference upstream nodes and carry an `EmitPolicy` controlling *when* tiles flow downstream,
+so the same `tile` node can feed both low-latency and closed-once consumers:
+
+```zig
+pub const EmitPolicy = enum {
+    on_run_change, // partial tiles when bucket_start changes (works with or without watermark)
+    on_close,      // finalized tiles once watermark closes bucket (requires allowed_lateness)
+    on_flush,      // emit only at end-of-stream flush
+};
+```
+
+Fan-out is free: one `hourly` tile node can feed `last_24h` (`on_run_change`) and an archive sink
+(`on_close`) without re-reading raw rows, and multiple `agg` nodes referencing the same column
+deduplicate shared `BaseOp`s during lowering.
 
 ---
 
@@ -56,8 +69,9 @@ const last_7d  = algecat.window(hourly, .{ .max_width = 168 });
 ### Internal Mechanics (owned by algecat)
 
 - **Bucket key:** `bucket_start_ns = @divFloor(ts, bucket_len_ns) * bucket_len_ns`.
-- **Cross-batch state:** tracks `current_bucket_start_ns: ?i64`. Continuing the same bucket folds
-  into the current tile state; advancing emits the completed tile and resets the accumulator.
+- **Cross-batch state:** tracks `current_bucket_start_ns: ?i64` (or open buckets when
+  `allowed_lateness != null`). Continuing the same bucket folds into the existing tile state;
+  downstream emission timing is governed by the edge's `EmitPolicy`.
 - **Zero-copy Arrow slicing:** `ArrowArray.slice(start, len)` adjusts `offset` and `length`, sets
   **`null_count = if (parent.null_count == 0) 0 else -1`** (parent's positive count is invalid for
   a sub-slice), and sets **`release = null`** (parent keeps ownership).
@@ -88,18 +102,28 @@ algecat_node_t val   = algecat_col(g, 1, ALGECAT_F64);
 algecat_node_t stats = algecat_agg(g, val, (algecat_op_t[]){
     ALGECAT_OP_SUM, ALGECAT_OP_COUNT, ALGECAT_OP_MIN,
 }, 3);
+typedef enum {
+    ALGECAT_EMIT_ON_RUN_CHANGE = 0,
+    ALGECAT_EMIT_ON_CLOSE = 1,
+    ALGECAT_EMIT_ON_FLUSH = 2,
+} algecat_emit_policy_t;
+
 algecat_node_t hourly = algecat_tile(
     g, stats, ts,
     3600LL * 1000 * 1000 * 1000, /* bucket_len */
     300LL * 1000 * 1000 * 1000   /* allowed_lateness (or < 0 / optional flag for none) */
 );
 /* later:
-algecat_node_t last_24h = algecat_window(g, hourly, 24);
-algecat_node_t last_7d  = algecat_window(g, hourly, 168);
+algecat_node_t last_24h = algecat_window(g, hourly, ALGECAT_EMIT_ON_RUN_CHANGE, 24);
+algecat_node_t last_7d  = algecat_window(g, hourly, ALGECAT_EMIT_ON_CLOSE, 168);
 */
 
 algecat_plan_t *plan = NULL;
-algecat_compile(g, &hourly, 1, &plan);
+algecat_compile_output_t out = {
+    .node = hourly,
+    .emit = ALGECAT_EMIT_ON_CLOSE,
+};
+algecat_compile(g, &out, 1, &plan);
 
 for (size_t i = 0; i < batch_count; i++) {
     algecat_push_arrow(plan, schemas, batches[i], 2);
