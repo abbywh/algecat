@@ -1,10 +1,21 @@
-Like Algebird, but written in Zig and handles SIMD a bit better.
+Algecat provides highly performant aggregators for windowed operations, in both high throughput and low latency contexts.
+
+In spirit, it is a reimplementation of Polars/Duckdb/Datafusion-core, except with a few key differences:
+
+
+1. Build for Feature Stores/Context Stores, not for SQL evaluations.
+2. Algecat provides tight loops for operating row-by-row. The above projects rely so heavily on Arrow that they do not work so well in contexts that map better to basic stack allocations (such as merge-on-read)
+3. Algecat provides some performant combinators for doing window aggregates. DuckDB has a really great one that you should read about [here](https://www.vldb.org/pvldb/vol8/p1058-leis.pdf), 
+
+The name comes from Algebird, which is a very good similar project, but Algecat handles SIMD more natively + is written in Zig.
 
 See [POLICIES.md](POLICIES.md) for AI and general usage policies.
 
 # Why Zig
 
-I like Zig. But since this is a bit of a unique choice in the data processing ecosystem, here are my justifications:
+I like Zig. I don't really like language wars.
+
+Since this is a bit of a unique choice in the data processing ecosystem, and could raise a few eyebrows, here are my justifications:
 
 ## Scala is very good but abstraction is not free
 
@@ -28,7 +39,7 @@ Java Vector API is as fast and potentially more mature than Zig Vector. But I do
 
 I do not like metaprogramming in Rust. I find using higher kind types to work will in things like DataFusion, but row by row datafusion has pretty significant drawbacks compared to a kernal that is generating them first class.
 
-This project will eventually have a Rust API to integrate into datafusion.
+This project will eventually have a Rust API to integrate into datafusion + timely dataflow.
 
 ## I like simple langauges with good build tools
 
