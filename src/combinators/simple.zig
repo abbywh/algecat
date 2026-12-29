@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 
 const ArrowArray = @import("../arrow.zig").ArrowArray;
 const defaults = @import("defaults.zig");
@@ -6,6 +7,9 @@ const types = @import("../types.zig");
 
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
+    const is_int = @typeInfo(T) == .int;
+    const lanes: usize = 8;
+    const Vec = @Vector(lanes, T);
 
     return struct {
         const Self = @This();
@@ -23,7 +27,26 @@ pub fn Sum(comptime T: type) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaults.bulkMerge(T, self, values);
+            if (values.len == 0) return;
+
+            var acc: Vec = @splat(0);
+            var index: usize = 0;
+            for (0..values.len / lanes) |_| {
+                const chunk: *align(1) const [lanes]T = @ptrCast(values[index..].ptr);
+                acc = if (is_int) acc +% chunk.* else acc + chunk.*;
+                index += lanes;
+            }
+
+            var total: T = if (is_int) 0 else @reduce(.Add, acc);
+            if (is_int) {
+                inline for (0..lanes) |lane| {
+                    total +%= acc[lane];
+                }
+            }
+            for (values[index..]) |value| {
+                total = if (is_int) total +% value else total + value;
+            }
+            self.state = if (is_int) self.state +% total else self.state + total;
         }
 
         pub fn updateFromArrow(
@@ -31,7 +54,58 @@ pub fn Sum(comptime T: type) type {
             comptime nullable: bool,
             array: *const ArrowArray,
         ) void {
-            defaults.updateFromArrow(T, nullable, self, array);
+            if (!nullable) assert(array.null_count == 0);
+            const values = defaults.fixedValuesFromArrow(T, array);
+            if (values.len == 0) return;
+
+            if (!nullable) {
+                self.bulkMerge(values);
+                return;
+            }
+            const bitmap = defaults.validityFromArrow(array) orelse {
+                self.bulkMerge(values);
+                return;
+            };
+
+            var iter = bitmap.chunks(values.len);
+            const bit_indices: @Vector(lanes, u3) = .{ 0, 1, 2, 3, 4, 5, 6, 7 };
+            const ones: @Vector(lanes, u8) = @splat(1);
+            const zeros_u8: @Vector(lanes, u8) = @splat(0);
+            const zero_vec: Vec = @splat(0);
+            var acc: Vec = @splat(0);
+            var total: T = 0;
+
+            while (iter.next()) |chunk_info| {
+                if (chunk_info.mask == 0x00) continue;
+                if (chunk_info.len == lanes) {
+                    const ptr: *align(1) const [lanes]T = @ptrCast(values[chunk_info.start..].ptr);
+                    if (chunk_info.mask == 0xFF) {
+                        acc = if (is_int) acc +% ptr.* else acc + ptr.*;
+                    } else {
+                        const broadcast: @Vector(lanes, u8) = @splat(chunk_info.mask);
+                        const mask_vec = ((broadcast >> bit_indices) & ones) != zeros_u8;
+                        // `@select` drops poisoned null lanes (e.g. NaN/Inf) before adding.
+                        const lane_vals = @select(T, mask_vec, ptr.*, zero_vec);
+                        acc = if (is_int) acc +% lane_vals else acc + lane_vals;
+                    }
+                } else {
+                    for (0..chunk_info.len) |i| {
+                        if (((chunk_info.mask >> @intCast(i)) & 1) == 1) {
+                            const v = values[chunk_info.start + i];
+                            total = if (is_int) total +% v else total + v;
+                        }
+                    }
+                }
+            }
+
+            if (is_int) {
+                inline for (0..lanes) |lane| {
+                    total +%= acc[lane];
+                }
+            } else {
+                total += @reduce(.Add, acc);
+            }
+            self.state = if (is_int) self.state +% total else self.state + total;
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
