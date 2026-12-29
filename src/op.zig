@@ -126,11 +126,16 @@ pub const Op = enum {
 
 fn checkOpMonoidLaws(comptime op: Op, comptime T: type, source: anytype) !void {
     const C = comptime op.Combinator(T);
-    try laws.expectMonoidLaws(C, T, comptime op.isCommutative(), source);
+    const policy = comptime laws.valuePolicyForOp(op);
+    try laws.expectMonoidLaws(C, T, comptime op.isCommutative(), policy, source);
 }
 
 fn checkAllOpsMonoidLaws(source: anytype) !void {
     try Op.forEachType(checkOpMonoidLaws, source);
+}
+
+fn checkOpMonoidEdgeCases(comptime op: Op, comptime T: type, _: void) !void {
+    try laws.expectMonoidEdgeCases(op, T);
 }
 
 fn checkUpdateFromArrowOracle(comptime op: Op, comptime T: type, source: anytype) !void {
@@ -143,6 +148,10 @@ fn checkAllUpdateFromArrow(source: anytype) !void {
 
 fn checkUpdateFromArrowEdgeCases(comptime op: Op, comptime T: type, _: void) !void {
     try laws.expectArrowEdgeCases(op, T);
+}
+
+test "all ops monoid edge-case matrix" {
+    try Op.forEachType(checkOpMonoidEdgeCases, {});
 }
 
 test "all ops obey monoid laws (property)" {

@@ -104,12 +104,19 @@ pub fn ValueDrawer(comptime T: type, comptime policy: ValuePolicy) type {
         const Self = @This();
 
         element_count_max: usize,
+        sum_limit_divisor: i128 = 1,
         running_sum: i128 = 0,
 
         pub fn init(element_count_max: usize) Self {
+            return initWithDivisor(element_count_max, 1);
+        }
+
+        pub fn initWithDivisor(element_count_max: usize, sum_limit_divisor: i128) Self {
             assert(element_count_max > 0);
+            assert(sum_limit_divisor >= 1);
             return .{
                 .element_count_max = element_count_max,
+                .sum_limit_divisor = sum_limit_divisor,
                 .running_sum = 0,
             };
         }
@@ -135,8 +142,14 @@ pub fn ValueDrawer(comptime T: type, comptime policy: ValuePolicy) type {
                 return drawFullRangeInt(T, source);
             }
 
-            const max_val: i128 = std.math.maxInt(T);
-            const min_val: i128 = std.math.minInt(T);
+            const max_val: i128 = @divFloor(
+                @as(i128, std.math.maxInt(T)),
+                self.sum_limit_divisor,
+            );
+            const min_val: i128 = @divTrunc(
+                @as(i128, std.math.minInt(T)),
+                self.sum_limit_divisor,
+            );
             const count_i128: i128 = @intCast(self.element_count_max);
             const per_element_limit_raw: i128 = @divFloor(max_val, count_i128);
 
@@ -306,14 +319,29 @@ pub fn drawValue(comptime T: type, source: anytype) T {
     return drawer.draw(source);
 }
 
-fn fillAccumulator(comptime C: type, comptime T: type, source: anytype) C {
-    // Up to 4 updates per accumulator keeps a + b + c (<= 12 updates) within i8 range.
-    const count = drawByte(source) % 5;
+fn fillAccumulatorWithLen(
+    comptime C: type,
+    comptime T: type,
+    comptime policy: ValuePolicy,
+    count: usize,
+    sum_limit_divisor: i128,
+    source: anytype,
+) C {
+    var drawer = ValueDrawer(T, policy).initWithDivisor(@max(count, 1), sum_limit_divisor);
     var acc = C.init();
     for (0..count) |_| {
-        acc.update(drawValue(T, source));
+        acc.update(drawer.draw(source));
     }
     return acc;
+}
+
+fn drawMonoidCount(source: anytype) usize {
+    const mode = drawByte(source);
+    if ((mode & 1) == 0) {
+        const small_interesting = [_]usize{ 0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65 };
+        return small_interesting[drawByte(source) % small_interesting.len];
+    }
+    return @as(usize, drawByte(source)) % 66;
 }
 
 /// Drawn nullable column encoded into real Arrow C Data Interface buffers for any legal type `T`:
@@ -810,10 +838,66 @@ pub fn runProperty(comptime iterations: usize, comptime check: anytype) !void {
     }
 }
 
+fn runBulkMergeCheck(
+    comptime C: type,
+    comptime T: type,
+    comptime policy: ValuePolicy,
+    bulk: *C,
+    sequential: *C,
+    batch_len: usize,
+    drawer: *ValueDrawer(T, policy),
+    source: anytype,
+) !void {
+    assert(batch_len <= arrow_column_len_max);
+    var batch_buf: [arrow_column_len_max]T = undefined;
+    for (batch_buf[0..batch_len]) |*slot| {
+        slot.* = drawer.draw(source);
+    }
+    const batch = batch_buf[0..batch_len];
+
+    bulk.bulkMerge(batch);
+    for (batch) |value| {
+        sequential.update(value);
+    }
+    try expectOutputsEqualForInput(T, bulk.finalize(), sequential.finalize());
+}
+
+fn checkSplitHomomorphism(
+    comptime C: type,
+    comptime T: type,
+    comptime policy: ValuePolicy,
+    len_a: usize,
+    len_b: usize,
+    source: anytype,
+) !void {
+    const total = len_a + len_b;
+    var drawer = ValueDrawer(T, policy).init(@max(total, 1));
+
+    var left = C.init();
+    var right = C.init();
+    var combined_seq = C.init();
+
+    for (0..len_a) |_| {
+        const value = drawer.draw(source);
+        left.update(value);
+        combined_seq.update(value);
+    }
+    for (0..len_b) |_| {
+        const value = drawer.draw(source);
+        right.update(value);
+        combined_seq.update(value);
+    }
+
+    var combined_merged = left;
+    combined_merged.merge(&right);
+    try expectOutputsEqualForInput(T, combined_merged.finalize(), combined_seq.finalize());
+}
+
 pub fn expectMonoidLaws(
     comptime C: type,
     comptime T: type,
     comptime is_commutative: bool,
+    comptime policy: ValuePolicy,
     source: anytype,
 ) !void {
     comptime types.assertCombinator(C);
@@ -825,9 +909,10 @@ pub fn expectMonoidLaws(
     empty_merged.merge(&empty);
     try expectOutputsEqualForInput(T, empty_merged.finalize(), empty.finalize());
 
-    const a = fillAccumulator(C, T, source);
-    const b = fillAccumulator(C, T, source);
-    const c = fillAccumulator(C, T, source);
+    // Divisor of 3 guarantees a + b + c and self-merge a + a stay within [minInt(T), maxInt(T)].
+    const a = fillAccumulatorWithLen(C, T, policy, drawMonoidCount(source), 3, source);
+    const b = fillAccumulatorWithLen(C, T, policy, drawMonoidCount(source), 3, source);
+    const c = fillAccumulatorWithLen(C, T, policy, drawMonoidCount(source), 3, source);
 
     // Left identity: merge(empty, a) == a
     var left_id = C.init();
@@ -859,19 +944,111 @@ pub fn expectMonoidLaws(
         try expectOutputsEqualForInput(T, ab.finalize(), ba.finalize());
     }
 
-    // Bulk merge equivalence: bulkMerge(batch) == calling update() for each value.
-    const batch_len = drawByte(source) % 5;
-    var batch_buf: [4]T = undefined;
-    for (batch_buf[0..batch_len]) |*slot| {
-        slot.* = drawValue(T, source);
-    }
-    const batch = batch_buf[0..batch_len];
+    // Self-aliasing merge: a.merge(&a) must match merging two distinct copies of a.
+    var self_aliased = a;
+    self_aliased.merge(&self_aliased);
+    var self_reference = a;
+    self_reference.merge(&a);
+    try expectOutputsEqualForInput(T, self_aliased.finalize(), self_reference.finalize());
+
+    // Homomorphism / split equivalence: merge(from(xs), from(ys)) == from(xs ++ ys).
+    const split_left = drawMonoidCount(source);
+    const split_right = drawMonoidCount(source);
+    try checkSplitHomomorphism(C, T, policy, split_left, split_right, source);
+
+    // SIMD-scale bulkMerge equivalence with pre-seeding, multi-batch, and post-merge IR check.
+    const pre_seed_count: usize = drawByte(source) % 5;
+    const batch_count: usize = 1 + (drawByte(source) & 1);
+    const max_bulk_updates = pre_seed_count + (batch_count * arrow_column_len_max) + 4;
+    var bulk_drawer = ValueDrawer(T, policy).init(max_bulk_updates);
 
     var bulk = C.init();
-    bulk.bulkMerge(batch);
     var sequential = C.init();
-    for (batch) |value| {
+    for (0..pre_seed_count) |_| {
+        const value = bulk_drawer.draw(source);
+        bulk.update(value);
         sequential.update(value);
     }
-    try expectOutputsEqualForInput(T, bulk.finalize(), sequential.finalize());
+
+    for (0..batch_count) |_| {
+        const batch_len: usize = if ((drawByte(source) & 1) == 0)
+            interesting_lengths[drawByte(source) % interesting_lengths.len]
+        else
+            @as(usize, drawByte(source)) % (arrow_column_len_max + 1);
+        try runBulkMergeCheck(
+            C,
+            T,
+            policy,
+            &bulk,
+            &sequential,
+            batch_len,
+            &bulk_drawer,
+            source,
+        );
+    }
+
+    try verifyPostMergeState(C, T, policy, &sequential, &bulk, &bulk_drawer, source);
+}
+
+/// Deterministic edge-case matrix for `bulkMerge` and `merge`: covers SIMD lane boundaries,
+/// empty/single batches, fresh and pre-seeded accumulators, skewed split homomorphism,
+/// and self-aliasing `merge(&self)`.
+pub fn expectMonoidEdgeCases(comptime op: anytype, comptime T: type) !void {
+    const C = comptime op.Combinator(T);
+    const policy = comptime valuePolicyForOp(op);
+    comptime types.assertCombinator(C);
+
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+
+    // Sweep SIMD boundary lengths for bulkMerge (both fresh and pre-seeded).
+    for (interesting_lengths) |batch_len| {
+        for ([_]usize{ 0, 3 }) |pre_seed_count| {
+            const total_max = pre_seed_count + batch_len + 4;
+            var drawer = ValueDrawer(T, policy).init(@max(total_max, 1));
+
+            var bulk = C.init();
+            var sequential = C.init();
+            for (0..pre_seed_count) |_| {
+                const value = drawer.draw(random);
+                bulk.update(value);
+                sequential.update(value);
+            }
+
+            try runBulkMergeCheck(
+                C,
+                T,
+                policy,
+                &bulk,
+                &sequential,
+                batch_len,
+                &drawer,
+                random,
+            );
+            try verifyPostMergeState(C, T, policy, &sequential, &bulk, &drawer, random);
+        }
+    }
+
+    // Sweep skewed split sizes for merge homomorphism and self-aliasing.
+    const skewed_splits = [_]struct { left: usize, right: usize }{
+        .{ .left = 0, .right = 0 },
+        .{ .left = 0, .right = 1 },
+        .{ .left = 1, .right = 0 },
+        .{ .left = 1, .right = 1 },
+        .{ .left = 1, .right = 65 },
+        .{ .left = 65, .right = 1 },
+        .{ .left = 16, .right = 33 },
+        .{ .left = 64, .right = 65 },
+    };
+
+    for (skewed_splits) |split| {
+        try checkSplitHomomorphism(C, T, policy, split.left, split.right, random);
+
+        const a = fillAccumulatorWithLen(C, T, policy, split.left, 2, random);
+        var self_aliased = a;
+        self_aliased.merge(&self_aliased);
+        var self_reference = a;
+        self_reference.merge(&a);
+        try expectOutputsEqualForInput(T, self_aliased.finalize(), self_reference.finalize());
+    }
 }
