@@ -5,43 +5,35 @@ Algecat provides swappable row-oriented and Arrow-columnar monoid accumulators b
 It now has:
 - A zero-dependency Arrow C Data Interface ABI (`src/arrow.zig`, `ARROW_FLAG_NULLABLE`, `comptime nullable: bool`).
 - A comptime-verified monoid combinator contract (`src/types.zig` `assertCombinator`).
-- Vectorized single-column kernels (`Count`, `Sum`, `Average`, `Min`, `Max`) and `ValidityBitmap.chunks` / `countValid`.
-- A property + edge-case + fuzz oracle harness (`src/laws.zig`) covering every legal `(Op, T)` pair.
+- `BaseOp` / `Op` specs with `KernelKind` tagging, `dedupeBaseOps`, and single-column `Fused` composition (`src/op.zig`, `src/combinators/fused.zig`).
+- Shared stateless Arrow/SIMD kernels (`src/kernels/laned.zig`, `src/kernels/count.zig`) powering `Sum`, `Min`, `Max`, `Count`, `Fused`, and `fused.Average`.
+- `ValidityBitmap.chunks` / `countValid` and a property + edge-case + fuzz oracle harness (`src/laws.zig`) covering every legal `(Op, T)` pair.
 
-The three next milestones build directly on this foundation without breaking zero-copy Arrow ingestion or the monoid laws.
+The next milestones build directly on this foundation without breaking zero-copy Arrow ingestion or the monoid laws.
 
 ```mermaid
 graph TD
-    A[Arrow C Data Interface] --> B[1. Multi-Op Fusion]
-    B --> C[2. Tuple / Row Types]
-    C --> D[3. Windowing]
-    B --> E[Law & Fuzz Harness]
-    C --> E
-    D --> E
+    A[Same-Column Fusion & Kernels] --> B[1. Tuple / Row & Multi-Column Fusion]
+    B --> C[2. Windowing]
+    B --> D[Law & Fuzz Harness]
+    C --> D
 ```
 
 ---
 
-## 1. Multi-Op Fusion (Many Aggregates, One Pass)
+## 1. Multi-Column Batch Fusion (Remaining)
 
-**Goal:** Compute multiple aggregates over the same column(s) in a single pass over the Arrow buffers, sharing validity-bitmap decoding and keeping hot data in L1/L2 cache.
+**Goal:** Extend single-column `Fused` to compute multiple aggregates across different columns in a single batch call, skipping unreferenced columns entirely.
 
 ### Design
 - Define a comptime **aggregate spec** (e.g. `AggSpec = struct { op: Op, col: usize }`).
-- Provide a generic `FusedCombinator(comptime specs: []const AggSpec, comptime col_types: []const type)` that:
-  - Stores a tuple/struct of child combinator states (`init`, `merge`, `finalize` delegate field-by-field via `inline for`).
-  - Exposes `updateFromArrowBatch(comptime nullables: []const bool, arrays: []const *const ArrowArray)`.
-- **Phase 1 (Same-column fusion):**
-  - Fuse ops targeting the same column index (e.g. `sum(x) + count(x) + min(x) + max(x)` in one loop over `values` and `bitmap.chunks(len)`).
-  - Unify `Average` and `Variance` as natural cases of fused accumulators (shared sum/count/m2).
-- **Phase 2 (Multi-column batch fusion):**
-  - Group `specs` by column index at comptime.
-  - Run one fused loop per distinct referenced column so each column buffer is read at most once.
-  - Skip unreferenced columns entirely.
+- Group `specs` by column index at comptime and reuse single-column `Fused` per referenced column.
+- Expose `updateFromArrowBatch(comptime nullables: []const bool, arrays: []const *const ArrowArray)`.
+- Skip unreferenced columns entirely.
 
 ### Testing
-- Oracle check: compare `FusedCombinator.finalize()` against running each `Op` independently on the same batch.
-- Monoid laws: verify associativity, identity, and split-homomorphism across random fused spec subsets.
+- Oracle check: compare fused batch output against running each `Op` independently on its column.
+- Monoid laws: verify associativity, identity, and split-homomorphism across random multi-column spec subsets.
 
 ---
 
@@ -175,12 +167,11 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
 
 ## Recommended Implementation Order
 
-1. **Same-column Multi-Op Fusion** (`FusedCombinator` + oracle tests) — immediate cache win, smallest ABI surface.
-2. **Multi-column `RecordBatch` view + Product-Monoid fusion** — unlocks multi-column pipelines.
-3. **Hopping pane-based windows** — reuses `merge` and existing SIMD kernels with fixed ring buffers.
-4. **Row-frame windows (two-stack monoid queue)** — stores active events, handles `Min`, `Max`, `Variance` in amortized O(1).
-5. **Sawtooth windows (banker's queue over time buckets)** — start with the monoid bucket queue, then iterate to vectorize bucket folds and merges.
-6. **Keyed / Grouped aggregation (`GROUP BY`)** — builds on `RecordBatch` and `FusedCombinator` with caller-provided allocator.
-7. **More aggregates** — chunked `Variance`/`StdDev`, `ArgMin`/`ArgMax`, `HyperLogLog`, `TDigest`, bool/string ops.
-8. **Rust / C++ API (C ABI boundary)** — stable `extern "C"` exports, `include/algecat.h`, and thin RAII / safe Rust wrappers.
-9. **User-facing docs** — generated Zig docs, C ABI header docs, runnable examples, and aggregate catalog.
+1. **Multi-column `RecordBatch` view + Product-Monoid fusion** — unlocks multi-column pipelines.
+2. **Hopping pane-based windows** — reuses `merge` and existing SIMD kernels with fixed ring buffers.
+3. **Row-frame windows (two-stack monoid queue)** — stores active events, handles `Min`, `Max`, `Variance` in amortized O(1).
+4. **Sawtooth windows (banker's queue over time buckets)** — start with the monoid bucket queue, then iterate to vectorize bucket folds and merges.
+5. **Keyed / Grouped aggregation (`GROUP BY`)** — builds on `RecordBatch` and `Fused` with caller-provided allocator.
+6. **More aggregates** — chunked `Variance`/`StdDev`, `ArgMin`/`ArgMax`, `HyperLogLog`, `TDigest`, bool/string ops.
+7. **Rust / C++ API (C ABI boundary)** — stable `extern "C"` exports, `include/algecat.h`, and thin RAII / safe Rust wrappers.
+8. **User-facing docs** — generated Zig docs, C ABI header docs, runnable examples, and aggregate catalog.
