@@ -21,17 +21,17 @@ Since this is a bit of a unique choice in the data processing ecosystem, and cou
 
 Scala is still sort of the best language for these projects. However, the 2 main routes for building these types of projects both have draw backs:
 
-## Higher Kind Types + Combinators
+### Higher Kind Types + Combinators Overhead
 
 This is the cleanest code, but generally views of arrays and such have significant cost. You can write fast ones but tend to run into the second problem:
 
-## Case Classes and JVM headers
+### Case Classes and JVM headers Overhead
 
 Case classes are really good and you can squeeze amazing performance out of them. However, I feel that I have hit an upper ceiling at times working on data processing engines, where I profile the heap and it's ~40% object headers.
 
 Project Valhalla is going to fix this quite well but is still experimental.
 
-## Vector API
+## Vector API State
 
 Java Vector API is as fast and potentially more mature than Zig Vector. But I don't love building on it heavily since it is incubating.
 
