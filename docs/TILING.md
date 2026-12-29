@@ -107,16 +107,20 @@ algecat_graph_destroy(g);
 
 ---
 
-## Edge Cases to Settle Before Coding
+## Timestamp Semantics (Settled for Stage 1)
 
-- **Ordering:** assume sorted timestamps first (error on regression), vs. emitting separate partial
-  tiles for out-of-order rows and merging by `bucket_start_ns` downstream.
-- **Null timestamps:** drop vs. return error.
+- **Emit-on-run-change (O(1) active bucket):** whenever `bucket_start` changes, emit the current
+  tile and reset. Out-of-order rows simply emit another partial tile for that `bucket_start`,
+  merged downstream by `bucket_start` — valid because all ops are commutative monoids (and future
+  `First`/`Last`/`FirstK`/`LastK` stay commutative by keying on `event_ts` via `ArgMin`/`ArgMax`
+  or bounded heaps, Chronon-style).
+- **Null timestamps:** drop the row (`comptime ts_nullable: bool` compiles the check out when
+  non-nullable).
 - **Empty time gaps:** sparse emission (only emit buckets that saw at least one row).
-- **Units:** `i64` nanoseconds (`timestamp[ns]`), or unit-agnostic `i64` ticks where caller keeps
-  `ts` and `bucket_len` in matching units.
-- **Tile output delivery at C ABI:** pull/drain buffer on `plan` vs. callback `on_tile` vs. opaque
-  `algecat_tile_t` handles.
+- **Units:** unit-agnostic `i64` ticks inside the core (caller ensures `ts` and `bucket_len` match;
+  schema format validation happens at the boundary).
+- **Still open (C ABI):** pull/drain buffer (`algecat_drain_arrow`) vs. callback `on_tile` vs.
+  opaque `algecat_tile_t` handles.
 
 ---
 
