@@ -100,6 +100,23 @@ Once fusion, row/tuple types, and windowing are in place, fill in more monoid ag
 
 ---
 
+## 5. Rust / C++ API Design (C ABI Boundary)
+
+Because algecat is zero-dependency and targets Arrow's C Data Interface, both Rust and C++ bindings sit cleanly on top of a small, stable `extern "C"` ABI exported by the Zig library:
+
+- **Opaque handles & explicit lifecycle:**
+  - Expose opaque accumulator/plan handles (`create`, `update_arrow`, `merge`, `finalize`, `destroy`) with caller-controlled allocation or explicit error codes (no exceptions or panics across the FFI boundary).
+  - Accept `*const ArrowSchema` and `*const ArrowArray` directly so Rust (`arrow-rs`) and C++ (`arrow-cpp` / DuckDB / Velox) pass zero-copy buffers without copying.
+- **Generated C header:**
+  - Ship a minimal `include/algecat.h` (pure C99, matching `ArrowSchema` / `ArrowArray` structs) usable directly from C++ (with a thin RAII wrapper class) and from Rust (`extern "C"` bindings or `bindgen`).
+- **Ergonomic thin wrappers:**
+  - **C++:** RAII handle wrappers, `std::span` / Arrow C Data Interface adapters, and typed `finalize()` results.
+  - **Rust:** Safe wrapper crate with `Drop` for cleanup, `Send`/`Sync` where appropriate, and zero-copy `arrow-array` FFI conversion via `to_raw`.
+- **Versioning & safety:**
+  - Version the C ABI structs/symbols, keep all functions returning explicit status codes, and validate ABI layout/sizes with comptime assertions.
+
+---
+
 ## Recommended Implementation Order
 
 1. **Same-column Multi-Op Fusion** (`FusedCombinator` + oracle tests) — immediate cache win, smallest ABI surface.
@@ -109,3 +126,4 @@ Once fusion, row/tuple types, and windowing are in place, fill in more monoid ag
 5. **Sawtooth windows (banker's queue over time buckets)** — start with the monoid bucket queue, then iterate to vectorize bucket folds and merges.
 6. **Keyed / Grouped aggregation (`GROUP BY`)** — builds on `RecordBatch` and `FusedCombinator` with caller-provided allocator.
 7. **More aggregates** — chunked `Variance`/`StdDev`, `ArgMin`/`ArgMax`, `HyperLogLog`, `TDigest`, bool/string ops.
+8. **Rust / C++ API (C ABI boundary)** — stable `extern "C"` exports, `include/algecat.h`, and thin RAII / safe Rust wrappers.
