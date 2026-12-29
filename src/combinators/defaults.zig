@@ -47,6 +47,7 @@ pub fn updateFromArrow(comptime T: type, self: anytype, array: *const ArrowArray
 
     if (T == bool) {
         assert(array.n_buffers >= 2);
+        if (len == 0) return;
         const bits: ValidityBitmap = .{
             .bytes = @ptrCast(buffers[1].?),
             .offset = offset,
@@ -67,6 +68,7 @@ pub fn updateFromArrow(comptime T: type, self: anytype, array: *const ArrowArray
 
     if (T == []const u8) {
         assert(array.n_buffers >= 3);
+        if (len == 0) return;
         const offsets_ptr: [*]const i32 = @ptrCast(@alignCast(buffers[1].?));
         const bytes_ptr: [*]const u8 = @ptrCast(buffers[2].?);
         if (validity) |bitmap| {
@@ -88,6 +90,7 @@ pub fn updateFromArrow(comptime T: type, self: anytype, array: *const ArrowArray
     }
 
     assert(array.n_buffers >= 2);
+    if (len == 0) return;
     const data_ptr: [*]const T = @ptrCast(@alignCast(buffers[1].?));
     const values = data_ptr[offset .. offset + len];
 
