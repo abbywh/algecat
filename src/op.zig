@@ -166,20 +166,16 @@ test "Op.updateFromArrow matches oracle (property)" {
     try laws.runProperty(64, checkAllUpdateFromArrow);
 }
 
-test "all ops fuzz (monoid laws)" {
-    try std.testing.fuzz({}, fuzzMonoidLaws, .{});
+test "all ops fuzz (monoid laws + Arrow oracle)" {
+    try std.testing.fuzz({}, fuzzAllOps, .{});
 }
 
-test "all ops fuzz (Arrow oracle)" {
-    try std.testing.fuzz({}, fuzzArrowOracle, .{});
-}
-
-fn fuzzMonoidLaws(_: void, smith: *std.testing.Smith) !void {
+fn fuzzAllOps(_: void, smith: *std.testing.Smith) !void {
+    const mode = laws.drawByte(smith);
     const pair_index = laws.drawByte(smith);
-    try Op.forPairIndex(pair_index, checkOpMonoidLaws, smith);
-}
-
-fn fuzzArrowOracle(_: void, smith: *std.testing.Smith) !void {
-    const pair_index = laws.drawByte(smith);
-    try Op.forPairIndex(pair_index, checkUpdateFromArrowOracle, smith);
+    if ((mode & 1) == 0) {
+        try Op.forPairIndex(pair_index, checkOpMonoidLaws, smith);
+    } else {
+        try Op.forPairIndex(pair_index, checkUpdateFromArrowOracle, smith);
+    }
 }
