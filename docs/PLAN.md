@@ -114,7 +114,7 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
   - **Rust (DataFusion-ready):**
     - Real typed handles implementing `Drop` (and `Send`/`Sync` where valid) wrapping the opaque C ABI handles — no raw pointers exposed to callers.
     - Direct `arrow-array` FFI conversion via `to_raw` into `*const ArrowSchema` / `*const ArrowArray` for zero-copy batch ingestion.
-    - First-class adapters for DataFusion's `AggregateUDFImpl` / `Accumulator` traits (`update_batch`, `merge_batch`, `evaluate`, and `state()` serialization/deserialization for distributed shuffles).
+    - Direct adapters for DataFusion's `Accumulator` trait (`update_batch`, `merge_batch`, `evaluate`, and `state()` serialization/deserialization for distributed shuffles) without requiring a UDF wrapper.
     - Future `GroupsAccumulator` adapter once grouped aggregation lands, passing `group_indices` + Arrow batches straight to algecat without per-group dynamic dispatch.
 - **Versioning & safety:**
   - Version the C ABI structs/symbols, keep all functions returning explicit status codes, and validate ABI layout/sizes with comptime assertions.
