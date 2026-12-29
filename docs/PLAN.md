@@ -67,6 +67,8 @@ graph TD
 
 **Goal:** Support bounded-memory streaming and batch window aggregations using the existing monoid algebra.
 
+> **Scope:** Exact windows are out of scope for now. Start with tile-based aggregation — see [TILING.md](TILING.md).
+
 ### Design
 - Leverage **invertibility vs. non-invertibility** explicitly:
   - **Group-like (invertible) ops** (`Count`, `Sum`, `Average`): support O(1) slide via add/subtract when no overflow/precision loss occurs.
