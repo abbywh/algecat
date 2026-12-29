@@ -35,15 +35,23 @@ pub fn validityFromArrow(array: *const ArrowArray) ?ValidityBitmap {
 ///   `self.bulkMerge(values)` when non-null, or `self.update` per valid row.
 /// - `bool`: unpacks LSB-first bits from `buffers[1]`.
 /// - `[]const u8`: decodes `i32` offsets (`buffers[1]`) and bytes (`buffers[2]`).
-pub fn updateFromArrow(comptime T: type, self: anytype, array: *const ArrowArray) void {
+pub fn updateFromArrow(
+    comptime T: type,
+    comptime nullable: bool,
+    self: anytype,
+    array: *const ArrowArray,
+) void {
     assert(array.length >= 0);
     assert(array.offset >= 0);
     assert(array.buffers != null);
+    if (!nullable) {
+        assert(array.null_count == 0);
+    }
 
     const len: usize = @intCast(array.length);
     const offset: usize = @intCast(array.offset);
     const buffers = array.buffers.?;
-    const validity = validityFromArrow(array);
+    const validity = if (nullable) validityFromArrow(array) else null;
 
     if (T == bool) {
         assert(array.n_buffers >= 2);

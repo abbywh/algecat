@@ -1,7 +1,9 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-const ArrowArray = @import("arrow.zig").ArrowArray;
+const arrow = @import("arrow.zig");
+const ArrowArray = arrow.ArrowArray;
+const ArrowSchema = arrow.ArrowSchema;
 const simple = @import("combinators/simple.zig");
 const laws = @import("laws.zig");
 const types = @import("types.zig");
@@ -75,13 +77,33 @@ pub const Op = enum {
     pub fn updateFromArrow(
         comptime self: Op,
         comptime T: type,
+        comptime nullable: bool,
         acc: *self.Combinator(T),
         array: *const ArrowArray,
     ) void {
         assert(array.length >= 0);
         assert(array.offset >= 0);
         assert(array.buffers != null);
-        acc.updateFromArrow(array);
+        if (!nullable) {
+            assert(array.null_count == 0);
+        }
+        acc.updateFromArrow(nullable, array);
+    }
+
+    /// Dispatches an Arrow array using the schema's `ARROW_FLAG_NULLABLE` flag
+    /// to select the specialized comptime kernel.
+    pub fn updateFromArrowWithSchema(
+        comptime self: Op,
+        comptime T: type,
+        acc: *self.Combinator(T),
+        schema: *const ArrowSchema,
+        array: *const ArrowArray,
+    ) void {
+        if (schema.isNullable()) {
+            self.updateFromArrow(T, true, acc, array);
+        } else {
+            self.updateFromArrow(T, false, acc, array);
+        }
     }
 
     /// Invokes `check(op, T, source)` for every legal `(op, T)` pair at comptime.
@@ -178,4 +200,66 @@ fn fuzzAllOps(_: void, smith: *std.testing.Smith) !void {
     } else {
         try Op.forPairIndex(pair_index, checkUpdateFromArrowOracle, smith);
     }
+}
+
+test "Op.updateFromArrowWithSchema dispatches on ARROW_FLAG_NULLABLE" {
+    const values = [_]i32{ 1, 2, 3, 4 };
+    const bitmap = [_]u8{0b0000_1011};
+    const buffers_non_null = [_]?*const anyopaque{ null, &values };
+    const buffers_nullable = [_]?*const anyopaque{ &bitmap, &values };
+
+    const non_null_schema: ArrowSchema = .{
+        .format = "i",
+        .name = null,
+        .metadata = null,
+        .flags = 0,
+        .n_children = 0,
+        .children = null,
+        .dictionary = null,
+        .release = null,
+        .private_data = null,
+    };
+    const non_null_array: ArrowArray = .{
+        .length = values.len,
+        .null_count = 0,
+        .offset = 0,
+        .n_buffers = 2,
+        .n_children = 0,
+        .buffers = &buffers_non_null,
+        .children = null,
+        .dictionary = null,
+        .release = null,
+        .private_data = null,
+    };
+
+    var count_non_null = Op.count.Combinator(i32).init();
+    Op.count.updateFromArrowWithSchema(i32, &count_non_null, &non_null_schema, &non_null_array);
+    try std.testing.expectEqual(@as(u64, 4), count_non_null.finalize());
+
+    var sum_non_null = Op.sum.Combinator(i32).init();
+    Op.sum.updateFromArrowWithSchema(i32, &sum_non_null, &non_null_schema, &non_null_array);
+    try std.testing.expectEqual(@as(i32, 10), sum_non_null.finalize());
+
+    var nullable_schema = non_null_schema;
+    nullable_schema.flags = arrow.ARROW_FLAG_NULLABLE;
+    const nullable_array: ArrowArray = .{
+        .length = values.len,
+        .null_count = -1,
+        .offset = 0,
+        .n_buffers = 2,
+        .n_children = 0,
+        .buffers = &buffers_nullable,
+        .children = null,
+        .dictionary = null,
+        .release = null,
+        .private_data = null,
+    };
+
+    var count_nullable = Op.count.Combinator(i32).init();
+    Op.count.updateFromArrowWithSchema(i32, &count_nullable, &nullable_schema, &nullable_array);
+    try std.testing.expectEqual(@as(u64, 3), count_nullable.finalize());
+
+    var sum_nullable = Op.sum.Combinator(i32).init();
+    Op.sum.updateFromArrowWithSchema(i32, &sum_nullable, &nullable_schema, &nullable_array);
+    try std.testing.expectEqual(@as(i32, 7), sum_nullable.finalize());
 }

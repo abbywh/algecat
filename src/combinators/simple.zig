@@ -26,8 +26,12 @@ pub fn Sum(comptime T: type) type {
             defaults.bulkMerge(T, self, values);
         }
 
-        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
-            defaults.updateFromArrow(T, self, array);
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
+            defaults.updateFromArrow(T, nullable, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -67,8 +71,12 @@ pub fn Average(comptime T: type) type {
             defaults.bulkMerge(T, self, values);
         }
 
-        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
-            defaults.updateFromArrow(T, self, array);
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
+            defaults.updateFromArrow(T, nullable, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -101,9 +109,18 @@ pub fn Count(comptime T: type) type {
             self.state += values.len;
         }
 
-        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
             std.debug.assert(array.length >= 0);
             const len: usize = @intCast(array.length);
+            if (!nullable) {
+                std.debug.assert(array.null_count == 0);
+                self.state += len;
+                return;
+            }
             if (array.null_count == 0) {
                 self.state += len;
                 return;
@@ -161,8 +178,12 @@ pub fn Min(comptime T: type) type {
             defaults.bulkMerge(T, self, values);
         }
 
-        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
-            defaults.updateFromArrow(T, self, array);
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
+            defaults.updateFromArrow(T, nullable, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -201,8 +222,12 @@ pub fn Max(comptime T: type) type {
             defaults.bulkMerge(T, self, values);
         }
 
-        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
-            defaults.updateFromArrow(T, self, array);
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
+            defaults.updateFromArrow(T, nullable, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -251,8 +276,12 @@ pub fn Variance(comptime T: type) type {
             defaults.bulkMerge(T, self, values);
         }
 
-        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
-            defaults.updateFromArrow(T, self, array);
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
+            defaults.updateFromArrow(T, nullable, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {

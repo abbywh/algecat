@@ -581,7 +581,12 @@ fn runArrowBatchCheck(
         }
     }
 
-    op.updateFromArrow(T, actual, &array);
+    if (array.null_count == 0) {
+        var actual_non_null = actual.*;
+        op.updateFromArrow(T, false, &actual_non_null, &array);
+        try expectOutputsEqualForInput(T, actual_non_null.finalize(), oracle.finalize());
+    }
+    op.updateFromArrow(T, true, actual, &array);
     try expectOutputsEqualForInput(T, actual.finalize(), oracle.finalize());
 }
 
@@ -758,6 +763,12 @@ pub fn expectArrowEdgeCases(comptime op: anytype, comptime T: type) !void {
             .pattern = .first_half_null,
             .encoding = .bitmap_exact_null_count,
             .pre_seed = 0,
+            .null_data_when_empty = false,
+        },
+        .{
+            .pattern = .first_half_null,
+            .encoding = .bitmap_unknown_null_count,
+            .pre_seed = 1,
             .null_data_when_empty = false,
         },
         .{
