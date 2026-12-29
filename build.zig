@@ -140,6 +140,24 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
+    const lint_exe = b.addExecutable(.{
+        .name = "tiger-style-lint",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("scripts/tiger_style_lint.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    const run_lint = b.addRunArtifact(lint_exe);
+    const lint_step = b.step("lint", "Run TigerStyle lint checks");
+    lint_step.dependOn(&run_lint.step);
+
+    const lint_tests = b.addTest(.{
+        .root_module = lint_exe.root_module,
+    });
+    const run_lint_tests = b.addRunArtifact(lint_tests);
+    test_step.dependOn(&run_lint_tests.step);
+
     // Just like flags, top level steps are also listed in the `--help` menu.
     //
     // The Zig build system is entirely implemented in userland, which means

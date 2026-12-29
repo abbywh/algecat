@@ -24,6 +24,9 @@ jobs:
       - name: Check formatting
         run: zig fmt --check .
 
+      - name: Run TigerStyle lint
+        run: zig build lint
+
       - name: Run tests
         run: zig build test --summary all
 
