@@ -2,14 +2,14 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const ArrowArray = @import("../arrow.zig").ArrowArray;
+const count_kernel = @import("../kernels/count.zig");
 const defaults = @import("defaults.zig");
+const laned = @import("../kernels/laned.zig");
 const types = @import("../types.zig");
 
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
     const is_int = types.isInt(T);
-    const lanes: usize = 8;
-    const Vec = @Vector(lanes, T);
 
     return struct {
         const Self = @This();
@@ -28,24 +28,7 @@ pub fn Sum(comptime T: type) type {
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
             if (values.len == 0) return;
-
-            var acc: Vec = @splat(0);
-            var index: usize = 0;
-            for (0..values.len / lanes) |_| {
-                const chunk: *align(1) const [lanes]T = @ptrCast(values[index..].ptr);
-                acc = if (is_int) acc +% chunk.* else acc + chunk.*;
-                index += lanes;
-            }
-
-            var total: T = if (is_int) 0 else @reduce(.Add, acc);
-            if (is_int) {
-                inline for (0..lanes) |lane| {
-                    total +%= acc[lane];
-                }
-            }
-            for (values[index..]) |value| {
-                total = if (is_int) total +% value else total + value;
-            }
+            const total = laned.foldSlice(T, &.{laned.Sum}, values)[0];
             self.state = if (is_int) self.state +% total else self.state + total;
         }
 
@@ -55,56 +38,7 @@ pub fn Sum(comptime T: type) type {
             array: *const ArrowArray,
         ) void {
             if (!nullable) assert(array.null_count == 0);
-            const values = defaults.fixedValuesFromArrow(T, array);
-            if (values.len == 0) return;
-
-            if (!nullable) {
-                self.bulkMerge(values);
-                return;
-            }
-            const bitmap = defaults.validityFromArrow(array) orelse {
-                self.bulkMerge(values);
-                return;
-            };
-
-            var iter = bitmap.chunks(values.len);
-            const bit_indices: @Vector(lanes, u3) = .{ 0, 1, 2, 3, 4, 5, 6, 7 };
-            const ones: @Vector(lanes, u8) = @splat(1);
-            const zeros_u8: @Vector(lanes, u8) = @splat(0);
-            const zero_vec: Vec = @splat(0);
-            var acc: Vec = @splat(0);
-            var total: T = 0;
-
-            while (iter.next()) |chunk_info| {
-                if (chunk_info.mask == 0x00) continue;
-                if (chunk_info.len == lanes) {
-                    const ptr: *align(1) const [lanes]T = @ptrCast(values[chunk_info.start..].ptr);
-                    if (chunk_info.mask == 0xFF) {
-                        acc = if (is_int) acc +% ptr.* else acc + ptr.*;
-                    } else {
-                        const broadcast: @Vector(lanes, u8) = @splat(chunk_info.mask);
-                        const mask_vec = ((broadcast >> bit_indices) & ones) != zeros_u8;
-                        // `@select` drops poisoned null lanes (e.g. NaN/Inf) before adding.
-                        const lane_vals = @select(T, mask_vec, ptr.*, zero_vec);
-                        acc = if (is_int) acc +% lane_vals else acc + lane_vals;
-                    }
-                } else {
-                    for (0..chunk_info.len) |i| {
-                        if (((chunk_info.mask >> @intCast(i)) & 1) == 1) {
-                            const v = values[chunk_info.start + i];
-                            total = if (is_int) total +% v else total + v;
-                        }
-                    }
-                }
-            }
-
-            if (is_int) {
-                inline for (0..lanes) |lane| {
-                    total +%= acc[lane];
-                }
-            } else {
-                total += @reduce(.Add, acc);
-            }
+            const total = laned.foldArrow(T, &.{laned.Sum}, nullable, array, false).values[0];
             self.state = if (is_int) self.state +% total else self.state + total;
         }
 
@@ -196,31 +130,7 @@ pub fn Count(comptime T: type) type {
             comptime nullable: bool,
             array: *const ArrowArray,
         ) void {
-            std.debug.assert(array.length >= 0);
-            if (!nullable) std.debug.assert(array.null_count == 0);
-
-            const len: usize = @intCast(array.length);
-
-            // case 1: the null count is known to be 0
-            if (!nullable or array.null_count == 0) {
-                self.state += len;
-                return;
-            }
-
-            // case 2: arrow has already counted nulls
-            if (array.null_count > 0) {
-                const nulls: usize = @intCast(array.null_count);
-                std.debug.assert(nulls <= len);
-                self.state += len - nulls;
-                return;
-            }
-
-            // case 3: nulls have not yet been counted (-1)
-            const bitmap = defaults.validityFromArrow(array) orelse {
-                self.state += len;
-                return;
-            };
-            self.state += bitmap.countValid(len);
+            self.state += count_kernel.countArrow(nullable, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -237,15 +147,9 @@ const Extremum = enum { min, max };
 
 fn ExtremumCombinator(comptime T: type, comptime kind: Extremum) type {
     types.assertNumeric(T);
-    const lanes: usize = 8;
-    const Vec = @Vector(lanes, T);
-    const identity: T = switch (kind) {
-        .min => if (types.isInt(T)) std.math.maxInt(T) else std.math.inf(T),
-        .max => if (types.isInt(T)) std.math.minInt(T) else -std.math.inf(T),
-    };
-    const reduce_op = switch (kind) {
-        .min => .Min,
-        .max => .Max,
+    const Spec = switch (kind) {
+        .min => laned.Min,
+        .max => laned.Max,
     };
 
     return struct {
@@ -259,7 +163,7 @@ fn ExtremumCombinator(comptime T: type, comptime kind: Extremum) type {
 
         pub fn update(self: *Self, value: T) void {
             if (self.state) |current| {
-                self.state = if (kind == .min) @min(current, value) else @max(current, value);
+                self.state = Spec.combineScalar(T, current, value);
             } else {
                 self.state = value;
             }
@@ -267,21 +171,9 @@ fn ExtremumCombinator(comptime T: type, comptime kind: Extremum) type {
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
             if (values.len == 0) return;
-
-            var acc: Vec = @splat(identity);
-            var index: usize = 0;
-            for (0..values.len / lanes) |_| {
-                const chunk: *align(1) const [lanes]T = @ptrCast(values[index..].ptr);
-                const vec: Vec = chunk.*;
-                acc = if (kind == .min) @min(acc, vec) else @max(acc, vec);
-                index += lanes;
+            if (laned.foldSlice(T, &.{Spec}, values)[0]) |best| {
+                self.update(best);
             }
-
-            var best: T = @reduce(reduce_op, acc);
-            for (values[index..]) |value| {
-                best = if (kind == .min) @min(best, value) else @max(best, value);
-            }
-            self.update(best);
         }
 
         pub fn updateFromArrow(
@@ -290,52 +182,8 @@ fn ExtremumCombinator(comptime T: type, comptime kind: Extremum) type {
             array: *const ArrowArray,
         ) void {
             if (!nullable) assert(array.null_count == 0);
-            const values = defaults.fixedValuesFromArrow(T, array);
-            if (values.len == 0) return;
-
-            if (!nullable) {
-                self.bulkMerge(values);
-                return;
-            }
-            const bitmap = defaults.validityFromArrow(array) orelse {
-                self.bulkMerge(values);
-                return;
-            };
-
-            var iter = bitmap.chunks(values.len);
-            const bit_indices: @Vector(lanes, u3) = .{ 0, 1, 2, 3, 4, 5, 6, 7 };
-            const ones: @Vector(lanes, u8) = @splat(1);
-            const zeros_u8: @Vector(lanes, u8) = @splat(0);
-            const identity_vec: Vec = @splat(identity);
-            var acc: Vec = identity_vec;
-            var any_vec_valid = false;
-
-            while (iter.next()) |chunk_info| {
-                if (chunk_info.mask == 0x00) continue;
-                if (chunk_info.len == lanes) {
-                    const ptr: *align(1) const [lanes]T = @ptrCast(values[chunk_info.start..].ptr);
-                    if (chunk_info.mask == 0xFF) {
-                        const vec: Vec = ptr.*;
-                        acc = if (kind == .min) @min(acc, vec) else @max(acc, vec);
-                    } else {
-                        const broadcast: @Vector(lanes, u8) = @splat(chunk_info.mask);
-                        const mask_vec = ((broadcast >> bit_indices) & ones) != zeros_u8;
-                        // `@select` drops poisoned null lanes (e.g. NaN) before comparing.
-                        const lane_vals = @select(T, mask_vec, ptr.*, identity_vec);
-                        acc = if (kind == .min) @min(acc, lane_vals) else @max(acc, lane_vals);
-                    }
-                    any_vec_valid = true;
-                } else {
-                    for (0..chunk_info.len) |i| {
-                        if (((chunk_info.mask >> @intCast(i)) & 1) == 1) {
-                            self.update(values[chunk_info.start + i]);
-                        }
-                    }
-                }
-            }
-
-            if (any_vec_valid) {
-                self.update(@reduce(reduce_op, acc));
+            if (laned.foldArrow(T, &.{Spec}, nullable, array, false).values[0]) |best| {
+                self.update(best);
             }
         }
 

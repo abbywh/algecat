@@ -9,7 +9,12 @@ const simple = @import("combinators/simple.zig");
 const laws = @import("laws.zig");
 const types = @import("types.zig");
 
-/// Primitive single-column aggregates that own state and read data or validity masks directly.
+pub const KernelKind = enum {
+    laned_fold,
+    mask_only,
+    stateful,
+};
+
 pub const BaseOp = enum {
     sum,
     count,
@@ -20,7 +25,7 @@ pub const BaseOp = enum {
     pub const Spec = struct {
         input_types: []const type,
         impl: fn (comptime type) type,
-        reads_values: bool,
+        kernel: KernelKind,
         is_commutative: bool,
     };
 
@@ -29,31 +34,31 @@ pub const BaseOp = enum {
             .sum => .{
                 .input_types = &types.numeric_types,
                 .impl = simple.Sum,
-                .reads_values = true,
+                .kernel = .laned_fold,
                 .is_commutative = true,
             },
             .count => .{
                 .input_types = &types.legal_input_types,
                 .impl = simple.Count,
-                .reads_values = false,
+                .kernel = .mask_only,
                 .is_commutative = true,
             },
             .min => .{
                 .input_types = &types.numeric_types,
                 .impl = simple.Min,
-                .reads_values = true,
+                .kernel = .laned_fold,
                 .is_commutative = true,
             },
             .max => .{
                 .input_types = &types.numeric_types,
                 .impl = simple.Max,
-                .reads_values = true,
+                .kernel = .laned_fold,
                 .is_commutative = true,
             },
             .variance => .{
                 .input_types = &types.numeric_types,
                 .impl = simple.Variance,
-                .reads_values = true,
+                .kernel = .stateful,
                 .is_commutative = true,
             },
         };
@@ -69,8 +74,12 @@ pub const BaseOp = enum {
         return self.spec().input_types;
     }
 
+    pub fn kernel(comptime self: BaseOp) KernelKind {
+        return self.spec().kernel;
+    }
+
     pub fn readsValues(comptime self: BaseOp) bool {
-        return self.spec().reads_values;
+        return self.spec().kernel != .mask_only;
     }
 
     pub fn isCommutative(comptime self: BaseOp) bool {
