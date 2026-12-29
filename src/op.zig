@@ -10,8 +10,6 @@ pub const Op = enum {
     count,
     min,
     max,
-    first,
-    last,
     variance,
 
     const Spec = struct {
@@ -47,16 +45,6 @@ pub const Op = enum {
                 .input_types = &types.numeric_types,
                 .impl = simple.Max,
                 .is_commutative = true,
-            },
-            .first => .{
-                .input_types = &types.legal_input_types,
-                .impl = simple.First,
-                .is_commutative = false,
-            },
-            .last => .{
-                .input_types = &types.legal_input_types,
-                .impl = simple.Last,
-                .is_commutative = false,
             },
             .variance => .{
                 .input_types = &types.numeric_types,
