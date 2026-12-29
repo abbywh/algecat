@@ -1,18 +1,68 @@
-//! Spec-driven single-column composition over deduplicated `BaseOp` dependencies.
-//!
-//! `Fused` expands each requested `Op` into unique `BaseOp`s via `op_mod.dedupeBaseOps` and lowers
-//! each `BaseOp` into its own combinator field. Each batch method currently delegates per `BaseOp`;
-//! sharing a single `ValidityBitmap.chunks` loop (`ChunkKernel`) is a follow-up step.
 const std = @import("std");
 const assert = std.debug.assert;
 
 const ArrowArray = @import("../arrow.zig").ArrowArray;
+const laned = @import("../kernels/laned.zig");
 const laws = @import("../laws.zig");
 const op_mod = @import("../op.zig");
 const BaseOp = op_mod.BaseOp;
 const Op = op_mod.Op;
 const simple = @import("simple.zig");
 const types = @import("../types.zig");
+
+fn filterByKernel(
+    comptime base_ops: []const BaseOp,
+    comptime kind: op_mod.KernelKind,
+) []const BaseOp {
+    comptime {
+        var filtered: [base_ops.len]BaseOp = undefined;
+        var count: usize = 0;
+        for (base_ops) |base| {
+            if (base.kernel() == kind) {
+                filtered[count] = base;
+                count += 1;
+            }
+        }
+        const final = filtered[0..count].*;
+        return &final;
+    }
+}
+
+fn lanedSpec(comptime base: BaseOp) type {
+    return switch (base) {
+        .sum => laned.Sum,
+        .min => laned.Min,
+        .max => laned.Max,
+        else => @compileError("BaseOp." ++ @tagName(base) ++ " is not laned_fold"),
+    };
+}
+
+fn lanedSpecs(comptime laned_ops: []const BaseOp) []const type {
+    comptime {
+        var specs: [laned_ops.len]type = undefined;
+        for (laned_ops, 0..) |base, i| {
+            specs[i] = lanedSpec(base);
+        }
+        const final = specs;
+        return &final;
+    }
+}
+
+fn mergeLanedResult(
+    comptime base: BaseOp,
+    comptime T: type,
+    state: *base.Combinator(T),
+    value: anytype,
+) void {
+    switch (base) {
+        .sum => state.state = if (comptime types.isInt(T))
+            state.state +% value
+        else
+            state.state + value,
+        .min, .max => if (value) |v| state.update(v),
+        else => @compileError("BaseOp." ++ @tagName(base) ++ " is not laned_fold"),
+    }
+}
 
 fn validateBaseOps(comptime T: type, comptime base_ops: []const BaseOp) void {
     if (base_ops.len == 0) {
@@ -61,10 +111,13 @@ fn OutputStruct(comptime T: type, comptime base_ops: []const BaseOp) type {
     }
 }
 
-/// Returns a monoid combinator holding one state per unique `BaseOp` dependency of `ops`.
 pub fn Fused(comptime T: type, comptime ops: []const Op) type {
     const base_ops = comptime op_mod.dedupeBaseOps(ops);
     comptime validateBaseOps(T, base_ops);
+
+    const laned_ops = comptime filterByKernel(base_ops, .laned_fold);
+    const mask_ops = comptime filterByKernel(base_ops, .mask_only);
+    const stateful_ops = comptime filterByKernel(base_ops, .stateful);
 
     const States = comptime StateStruct(T, base_ops);
     const Output = comptime OutputStruct(T, base_ops);
@@ -92,7 +145,19 @@ pub fn Fused(comptime T: type, comptime ops: []const Op) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            inline for (base_ops) |base| {
+            if (values.len == 0) return;
+
+            if (comptime laned_ops.len > 0) {
+                const specs = comptime lanedSpecs(laned_ops);
+                const folded = laned.foldSlice(T, specs, values);
+                inline for (laned_ops, 0..) |base, i| {
+                    mergeLanedResult(base, T, &@field(self.states, @tagName(base)), folded[i]);
+                }
+            }
+            inline for (mask_ops) |base| {
+                @field(self.states, @tagName(base)).bulkMerge(values);
+            }
+            inline for (stateful_ops) |base| {
                 @field(self.states, @tagName(base)).bulkMerge(values);
             }
         }
@@ -109,7 +174,30 @@ pub fn Fused(comptime T: type, comptime ops: []const Op) type {
                 assert(array.null_count == 0);
             }
 
-            inline for (base_ops) |base| {
+            if (comptime laned_ops.len > 0) {
+                const specs = comptime lanedSpecs(laned_ops);
+                const track_count = comptime mask_ops.len > 0;
+                const folded = laned.foldArrow(T, specs, nullable, array, track_count);
+                inline for (laned_ops, 0..) |base, i| {
+                    mergeLanedResult(
+                        base,
+                        T,
+                        &@field(self.states, @tagName(base)),
+                        folded.values[i],
+                    );
+                }
+                if (comptime track_count) {
+                    inline for (mask_ops) |base| {
+                        @field(self.states, @tagName(base)).state += folded.count;
+                    }
+                }
+            } else {
+                inline for (mask_ops) |base| {
+                    @field(self.states, @tagName(base)).updateFromArrow(nullable, array);
+                }
+            }
+
+            inline for (stateful_ops) |base| {
                 @field(self.states, @tagName(base)).updateFromArrow(nullable, array);
             }
         }
