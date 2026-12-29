@@ -152,8 +152,8 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
 - **Versioning & safety:**
   - Version the C ABI structs/symbols, keep all functions returning explicit status codes, and validate ABI layout/sizes with comptime assertions.
 - **DataFusion & DataFusion Comet plugins:**
-  - **DataFusion plugin:** Physical execution / optimizer plugin translating DataFusion aggregate plans (`AggregateFunctionExpr`, `date_bin`, future window/tile nodes) into algecat node/edge specs (`col`, `agg`, `tile`, `window`) and streaming Arrow batches zero-copy in and out (`to_ffi` / `from_ffi` via `algecat_drain_arrow`).
-  - **DataFusion Comet plugin:** Spark native execution plugin lowering Comet-supported aggregate and time-tiled plans onto the same algecat spec graph and C ABI kernels, so Spark, DataFusion, and standalone callers all share one execution core.
+  - **DataFusion plugin:** Execute algecat node/edge specs (`col`, `agg`, `tile`, `window`) directly as a custom physical operator (plus `Accumulator`/`GroupsAccumulator` for plain aggs), streaming Arrow batches zero-copy in and out (`to_ffi` / `from_ffi` via `algecat_drain_arrow`). Algecat specs are first-class — this is **not** a SQL-rewriting optimizer plugin.
+  - **DataFusion Comet plugin:** Spark native execution plugin running the same algecat spec graph and C ABI kernels directly, so Spark, DataFusion, and standalone callers all share one execution core.
 
 ---
 
@@ -179,5 +179,5 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
 5. **Keyed / Grouped aggregation (`GROUP BY`)** — builds on `RecordBatch` and `Fused` with caller-provided allocator.
 6. **More aggregates** — chunked `Variance`/`StdDev`, `ArgMin`/`ArgMax`, `HyperLogLog`, `TDigest`, bool/string ops.
 7. **Rust / C++ API (C ABI boundary)** — stable `extern "C"` exports, `include/algecat.h`, and thin RAII / safe Rust wrappers.
-8. **DataFusion & DataFusion Comet plugins** — translate engine aggregate/tile plans onto algecat node/edge specs over zero-copy Arrow C Data Interface.
+8. **DataFusion & DataFusion Comet plugins** — execute algecat node/edge specs directly as custom physical operators over zero-copy Arrow C Data Interface (no SQL rewriting).
 9. **User-facing docs** — generated Zig docs, C ABI header docs, runnable examples, and aggregate catalog.
