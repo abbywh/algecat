@@ -93,15 +93,49 @@ pub const Op = enum {
             }
         }
     }
+
+    /// Total number of legal `(op, T)` pairs across all ops.
+    pub fn pairCount() comptime_int {
+        comptime {
+            @setEvalBranchQuota(10_000);
+            var total: comptime_int = 0;
+            for (std.enums.values(Op)) |op| {
+                total += op.supportedTypes().len;
+            }
+            return total;
+        }
+    }
+
+    /// Dispatches `check(op, T, source)` to a single legal `(op, T)` pair selected by `index`.
+    /// Lets fuzzers focus all entropy on one `(op, T)` per iteration for better mutation/shrinking.
+    pub fn forPairIndex(index: usize, comptime check: anytype, source: anytype) !void {
+        @setEvalBranchQuota(10_000);
+        const target = index % pairCount();
+        comptime var current: usize = 0;
+        inline for (std.enums.values(Op)) |op| {
+            inline for (comptime op.supportedTypes()) |T| {
+                if (target == current) {
+                    return try check(op, T, source);
+                }
+                current += 1;
+            }
+        }
+        unreachable;
+    }
 };
 
 fn checkOpMonoidLaws(comptime op: Op, comptime T: type, source: anytype) !void {
     const C = comptime op.Combinator(T);
-    try laws.expectMonoidLaws(C, T, comptime op.isCommutative(), source);
+    const policy = comptime laws.valuePolicyForOp(op);
+    try laws.expectMonoidLaws(C, T, comptime op.isCommutative(), policy, source);
 }
 
 fn checkAllOpsMonoidLaws(source: anytype) !void {
     try Op.forEachType(checkOpMonoidLaws, source);
+}
+
+fn checkOpMonoidEdgeCases(comptime op: Op, comptime T: type, _: void) !void {
+    try laws.expectMonoidEdgeCases(op, T);
 }
 
 fn checkUpdateFromArrowOracle(comptime op: Op, comptime T: type, source: anytype) !void {
@@ -112,8 +146,20 @@ fn checkAllUpdateFromArrow(source: anytype) !void {
     try Op.forEachType(checkUpdateFromArrowOracle, source);
 }
 
+fn checkUpdateFromArrowEdgeCases(comptime op: Op, comptime T: type, _: void) !void {
+    try laws.expectArrowEdgeCases(op, T);
+}
+
+test "all ops monoid edge-case matrix" {
+    try Op.forEachType(checkOpMonoidEdgeCases, {});
+}
+
 test "all ops obey monoid laws (property)" {
     try laws.runProperty(64, checkAllOpsMonoidLaws);
+}
+
+test "Op.updateFromArrow edge-case matrix" {
+    try Op.forEachType(checkUpdateFromArrowEdgeCases, {});
 }
 
 test "Op.updateFromArrow matches oracle (property)" {
@@ -125,6 +171,11 @@ test "all ops fuzz (monoid laws + Arrow oracle)" {
 }
 
 fn fuzzAllOps(_: void, smith: *std.testing.Smith) !void {
-    try checkAllOpsMonoidLaws(smith);
-    try checkAllUpdateFromArrow(smith);
+    const mode = laws.drawByte(smith);
+    const pair_index = laws.drawByte(smith);
+    if ((mode & 1) == 0) {
+        try Op.forPairIndex(pair_index, checkOpMonoidLaws, smith);
+    } else {
+        try Op.forPairIndex(pair_index, checkUpdateFromArrowOracle, smith);
+    }
 }
