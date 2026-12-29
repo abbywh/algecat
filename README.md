@@ -31,13 +31,13 @@ Case classes are really good and you can squeeze amazing performance out of them
 
 Project Valhalla is going to fix this quite well but is still experimental.
 
-## Vector API State
+### Vector API State
 
 Java Vector API is as fast and potentially more mature than Zig Vector. But I don't love building on it heavily since it is incubating.
 
 ## Rust macros are really hard for this project
 
-I do not like metaprogramming in Rust. I find using higher kind types to work will in things like DataFusion, but row by row datafusion has pretty significant drawbacks compared to a kernal that is generating them first class.
+I do not like metaprogramming in Rust. I find using higher kind types to work will in things like DataFusion, but row by row datafusion has pretty significant drawbacks compared to a kernal that is generating them at comp time.
 
 This project will eventually have a Rust API to integrate into datafusion + timely dataflow.
 
