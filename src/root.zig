@@ -6,6 +6,8 @@ pub const Op = op.Op;
 pub const arrow = @import("arrow.zig");
 pub const fused = @import("combinators/fused.zig");
 pub const Fused = fused.Fused;
+pub const graph = @import("graph.zig");
+pub const Col = graph.Col;
 
 test {
     std.testing.refAllDecls(@This());
