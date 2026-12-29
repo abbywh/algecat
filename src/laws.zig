@@ -98,7 +98,8 @@ fn drawEnum(comptime E: type, source: anytype) E {
     return values[drawByte(source) % values.len];
 }
 
-/// Tracks running sum bounds so long columns never overflow `T` on summing ops (especially `i8`/`u8`).
+/// Tracks running sum bounds so long columns never overflow `T` on summing ops
+/// (especially `i8`/`u8`).
 pub fn ValueDrawer(comptime T: type, comptime policy: ValuePolicy) type {
     return struct {
         const Self = @This();
@@ -347,7 +348,8 @@ fn drawMonoidCount(source: anytype) usize {
 /// Drawn nullable column encoded into real Arrow C Data Interface buffers for any legal type `T`:
 /// - Numeric `T`: 2 buffers (`[0]` optional validity bitmap, `[1]` contiguous `T` values).
 /// - `bool`: 2 buffers (`[0]` optional validity bitmap, `[1]` LSB-first bit-packed values).
-/// - `[]const u8`: 3 buffers (`[0]` optional validity bitmap, `[1]` `i32` offsets, `[2]` UTF-8 bytes).
+/// - `[]const u8`: 3 buffers (`[0]` optional validity bitmap, `[1]` `i32` offsets,
+///   `[2]` UTF-8 bytes).
 pub fn DrawnArrowColumn(comptime T: type, comptime total_len_max: usize) type {
     const bitmap_len = (total_len_max + 7) / 8;
     const is_numeric = T != []const u8 and T != bool;
