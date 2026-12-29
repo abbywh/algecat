@@ -11,6 +11,7 @@ const laws = @import("../laws.zig");
 const op_mod = @import("../op.zig");
 const BaseOp = op_mod.BaseOp;
 const Op = op_mod.Op;
+const simple = @import("simple.zig");
 const types = @import("../types.zig");
 
 fn validateBaseOps(comptime T: type, comptime base_ops: []const BaseOp) void {
@@ -287,6 +288,65 @@ test "Fused deduplicates overlapping sum and average BaseOps" {
     const SumAndCount = Fused(i64, &.{ .sum, .count });
     try std.testing.expectEqualSlices(BaseOp, &.{ .sum, .count }, SumAndAvg.deps);
     try std.testing.expectEqual(@sizeOf(SumAndCount), @sizeOf(SumAndAvg));
+}
+
+fn checkAverageOracleForType(comptime T: type, source: anytype) !void {
+    const FusedAvg = Average(T);
+    const RefAvg = simple.Average(T);
+
+    var drawer = laws.ValueDrawer(T, .bounded_sum).init(laws.arrow_column_len_max + 8);
+    var drawn: laws.DrawnArrowColumn(T, laws.arrow_column_len_max) = undefined;
+
+    const offsets = [_]usize{ 0, 1, 7, 8, 63, 64 };
+    const lengths = [_]usize{ 0, 1, 7, 8, 9, 16, 17, 64, 65 };
+    const patterns = std.enums.values(laws.NullPattern);
+    const encodings = std.enums.values(laws.ValidityEncoding);
+
+    const options: laws.FillArrowOptions = .{
+        .offset = offsets[laws.drawByte(source) % offsets.len],
+        .len = lengths[laws.drawByte(source) % lengths.len],
+        .null_pattern = patterns[laws.drawByte(source) % patterns.len],
+        .validity_encoding = encodings[laws.drawByte(source) % encodings.len],
+        .null_data_buffers_when_empty = (laws.drawByte(source) & 1) == 1,
+    };
+    laws.fillArrowColumn(
+        T,
+        .bounded_sum,
+        laws.arrow_column_len_max,
+        &drawn,
+        options,
+        &drawer,
+        source,
+    );
+    const array = drawn.array();
+
+    var fused_avg = FusedAvg.init();
+    var ref_avg = RefAvg.init();
+    fused_avg.updateFromArrow(true, &array);
+    ref_avg.updateFromArrow(true, &array);
+    try laws.expectOutputsEqualForInput(T, fused_avg.finalize(), ref_avg.finalize());
+
+    var fused_extra = FusedAvg.init();
+    var ref_extra = RefAvg.init();
+    const extra_count: usize = 1 + (laws.drawByte(source) % 4);
+    for (0..extra_count) |_| {
+        const value = drawer.draw(source);
+        fused_extra.update(value);
+        ref_extra.update(value);
+    }
+    fused_avg.merge(&fused_extra);
+    ref_avg.merge(&ref_extra);
+    try laws.expectOutputsEqualForInput(T, fused_avg.finalize(), ref_avg.finalize());
+}
+
+fn checkAverageOracle(source: anytype) !void {
+    inline for (types.numeric_types) |T| {
+        try checkAverageOracleForType(T, source);
+    }
+}
+
+test "fused.Average matches simple.Average oracle (property)" {
+    try laws.runProperty(64, checkAverageOracle);
 }
 
 test "Fused count-only never dereferences value buffer" {
