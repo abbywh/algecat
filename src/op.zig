@@ -4,6 +4,7 @@ const assert = std.debug.assert;
 const arrow = @import("arrow.zig");
 const ArrowArray = arrow.ArrowArray;
 const ArrowSchema = arrow.ArrowSchema;
+const fused = @import("combinators/fused.zig");
 const simple = @import("combinators/simple.zig");
 const laws = @import("laws.zig");
 const types = @import("types.zig");
@@ -81,6 +82,7 @@ pub const BaseOp = enum {
 /// execution can share state and pass over Arrow buffers once.
 pub const Op = enum {
     sum,
+    average,
     count,
     min,
     max,
@@ -100,6 +102,12 @@ pub const Op = enum {
                 .input_types = &types.numeric_types,
                 .deps = &.{.sum},
                 .impl = simple.Sum,
+                .is_commutative = true,
+            },
+            .average => .{
+                .input_types = &types.numeric_types,
+                .deps = &.{ .sum, .count },
+                .impl = fused.Average,
                 .is_commutative = true,
             },
             .count => .{
@@ -375,5 +383,15 @@ test "dedupeBaseOps removes duplicate and overlapping base ops" {
         BaseOp,
         &.{ .sum, .count, .min },
         comptime dedupeBaseOps(&.{ .sum, .count, .sum, .min, .count }),
+    );
+    try std.testing.expectEqualSlices(
+        BaseOp,
+        &.{ .sum, .count },
+        comptime dedupeBaseOps(&.{ .sum, .average }),
+    );
+    try std.testing.expectEqualSlices(
+        BaseOp,
+        &.{ .sum, .count },
+        comptime dedupeBaseOps(&.{ .average, .sum, .count }),
     );
 }

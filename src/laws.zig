@@ -66,7 +66,7 @@ pub const FillArrowOptions = struct {
 
 pub fn valuePolicyForOp(comptime op: anytype) ValuePolicy {
     return switch (op) {
-        .sum => .bounded_sum,
+        .sum, .average => .bounded_sum,
         else => .full_range,
     };
 }
