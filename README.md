@@ -4,7 +4,7 @@ In spirit, it is a reimplementation of Polars/Duckdb/Datafusion-core, except wit
 
 
 1. Build for Feature Stores/Context Stores, not for SQL evaluations.
-2. Algecat provides tight loops for operating row-by-row. The above projects rely so heavily on Arrow that they do not work so well in contexts that map better to basic stack allocations (such as merge-on-read)
+2. Algecat provides tight loops for operating row-by-row. The above projects rely heavily on Arrow and do not work so well in contexts that map better to rows than columns (such as lambda architectures)
 3. Algecat provides some performant combinators for doing window aggregates. DuckDB has a really great one that you should read about [here](https://www.vldb.org/pvldb/vol8/p1058-leis.pdf), 
 
 The name comes from Algebird, which is a very good similar project, but Algecat handles SIMD more natively + is written in Zig.
