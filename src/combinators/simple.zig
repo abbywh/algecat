@@ -1,12 +1,8 @@
 const std = @import("std");
 
+const ArrowArray = @import("../arrow.zig").ArrowArray;
+const defaults = @import("defaults.zig");
 const types = @import("../types.zig");
-
-pub fn defaultBulkMerge(comptime T: type, self: anytype, values: []const T) void {
-    for (values) |value| {
-        self.update(value);
-    }
-}
 
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
@@ -27,7 +23,11 @@ pub fn Sum(comptime T: type) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaultBulkMerge(T, self, values);
+            defaults.bulkMerge(T, self, values);
+        }
+
+        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+            defaults.updateFromArrow(T, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -64,7 +64,11 @@ pub fn Average(comptime T: type) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaultBulkMerge(T, self, values);
+            defaults.bulkMerge(T, self, values);
+        }
+
+        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+            defaults.updateFromArrow(T, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -95,6 +99,32 @@ pub fn Count(comptime T: type) type {
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
             self.state += values.len;
+        }
+
+        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+            std.debug.assert(array.length >= 0);
+            const len: usize = @intCast(array.length);
+            if (array.null_count == 0) {
+                self.state += len;
+                return;
+            }
+            if (array.null_count > 0) {
+                const nulls: usize = @intCast(array.null_count);
+                std.debug.assert(nulls <= len);
+                self.state += len - nulls;
+                return;
+            }
+            const bitmap = defaults.validityFromArrow(array) orelse {
+                self.state += len;
+                return;
+            };
+            var valid_count: u64 = 0;
+            for (0..len) |index| {
+                if (bitmap.isValid(index)) {
+                    valid_count += 1;
+                }
+            }
+            self.state += valid_count;
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -128,7 +158,11 @@ pub fn Min(comptime T: type) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaultBulkMerge(T, self, values);
+            defaults.bulkMerge(T, self, values);
+        }
+
+        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+            defaults.updateFromArrow(T, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -164,7 +198,11 @@ pub fn Max(comptime T: type) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaultBulkMerge(T, self, values);
+            defaults.bulkMerge(T, self, values);
+        }
+
+        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+            defaults.updateFromArrow(T, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -210,7 +248,11 @@ pub fn Variance(comptime T: type) type {
         }
 
         pub fn bulkMerge(self: *Self, values: []const T) void {
-            defaultBulkMerge(T, self, values);
+            defaults.bulkMerge(T, self, values);
+        }
+
+        pub fn updateFromArrow(self: *Self, array: *const ArrowArray) void {
+            defaults.updateFromArrow(T, self, array);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {

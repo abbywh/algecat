@@ -38,6 +38,9 @@ pub const ArrowArray = extern struct {
     /// Number of child arrays.
     n_children: i64,
     /// Pointer to array of buffer pointers, length `n_buffers`.
+    /// Columnar layout (unlike row-wise Spark `UnsafeRow`):
+    /// - Fixed-width: `[0]` optional validity bitmap, `[1]` contiguous values.
+    /// - Variable-width (UTF-8): `[0]` optional validity bitmap, `[1]` `i32` offsets, `[2]` bytes.
     buffers: ?[*]const ?*const anyopaque,
     /// Pointer to array of child array pointers, length `n_children`.
     children: ?[*]?*ArrowArray,

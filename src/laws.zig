@@ -62,12 +62,14 @@ fn fillAccumulator(comptime C: type, comptime T: type, source: anytype) C {
     return acc;
 }
 
-/// Drawn nullable primitive column encoded for Arrow C Data Interface tests.
+/// Drawn nullable column encoded for Arrow C Data Interface tests.
+/// For `bool` and `[]const u8` (used with `.count`), only `bitmap_bytes` is read.
 pub fn DrawnArrowColumn(comptime T: type, comptime total_len: usize) type {
     const bitmap_len = (total_len + 7) / 8;
+    const is_value_buffer = T != []const u8 and T != bool;
     return struct {
         column: [total_len]?T,
-        values: [total_len]T,
+        values: if (is_value_buffer) [total_len]T else void,
         bitmap_bytes: [bitmap_len]u8,
         buffers: [2]?*const anyopaque,
         offset: usize,
@@ -100,7 +102,12 @@ pub fn fillArrowColumn(
     len: usize,
     source: anytype,
 ) void {
-    out.values = @splat(0);
+    const is_value_buffer = T != []const u8 and T != bool;
+    if (comptime is_value_buffer) {
+        out.values = @splat(0);
+    } else {
+        out.values = {};
+    }
     out.bitmap_bytes = @splat(0);
     out.offset = offset;
     out.len = len;
@@ -116,7 +123,9 @@ pub fn fillArrowColumn(
         } else {
             const value = drawValue(T, source);
             slot.* = value;
-            out.values[i] = value;
+            if (comptime is_value_buffer) {
+                out.values[i] = value;
+            }
             const shift: u3 = @intCast(i & 7);
             out.bitmap_bytes[i >> 3] |= @as(u8, 1) << shift;
         }
@@ -124,14 +133,13 @@ pub fn fillArrowColumn(
 
     out.buffers = .{
         @ptrCast(&out.bitmap_bytes),
-        @ptrCast(&out.values),
+        if (comptime is_value_buffer) @ptrCast(&out.values) else null,
     };
 }
 
 /// Oracle test: draws a nullable `?T` column, runs the plain `update()` loop
 /// as the oracle, and asserts `op.updateFromArrow` produces the same output.
 pub fn expectArrowOracle(comptime op: anytype, comptime T: type, source: anytype) !void {
-    if (T == []const u8 or T == bool) return;
     const C = comptime op.Combinator(T);
 
     // Leading/trailing slots exercise non-zero Arrow `offset`.

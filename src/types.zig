@@ -1,3 +1,5 @@
+const ArrowArray = @import("arrow.zig").ArrowArray;
+
 // src/types.zig
 pub const numeric_types = [_]type{
     i8,  i16, i32, i64,
@@ -42,6 +44,11 @@ pub fn assertCombinator(comptime C: type) void {
     if (!@hasDecl(C, "bulkMerge")) {
         @compileError(@typeName(C) ++ " must declare pub fn bulkMerge(*Self, []const Input) void");
     }
+    if (!@hasDecl(C, "updateFromArrow")) {
+        @compileError(
+            @typeName(C) ++ " must declare pub fn updateFromArrow(*Self, *const ArrowArray) void",
+        );
+    }
     if (!@hasDecl(C, "merge")) {
         @compileError(@typeName(C) ++ " must declare pub fn merge(*Self, *const Self) void");
     }
@@ -75,6 +82,19 @@ pub fn assertCombinator(comptime C: type) void {
     }
     if (bulk_info.@"fn".return_type != void) {
         @compileError(@typeName(C) ++ ".bulkMerge must return void");
+    }
+
+    const arrow_info = @typeInfo(@TypeOf(C.updateFromArrow));
+    if (arrow_info != .@"fn" or arrow_info.@"fn".param_types.len != 2) {
+        @compileError(@typeName(C) ++ ".updateFromArrow must take (*Self, *const ArrowArray)");
+    }
+    if (arrow_info.@"fn".param_types[0] != *C or
+        arrow_info.@"fn".param_types[1] != *const ArrowArray)
+    {
+        @compileError(@typeName(C) ++ ".updateFromArrow must take (*Self, *const ArrowArray)");
+    }
+    if (arrow_info.@"fn".return_type != void) {
+        @compileError(@typeName(C) ++ ".updateFromArrow must return void");
     }
 
     const merge_info = @typeInfo(@TypeOf(C.merge));
