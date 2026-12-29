@@ -14,6 +14,22 @@ pub fn bulkMerge(comptime T: type, self: anytype, values: []const T) void {
     }
 }
 
+/// Slices fixed-width values from an Arrow array's data buffer (`buffers[1]`).
+/// Returns an empty slice when `array.length == 0` without dereferencing `buffers[1]`.
+pub fn fixedValuesFromArrow(comptime T: type, array: *const ArrowArray) []const T {
+    assert(array.length >= 0);
+    assert(array.offset >= 0);
+    assert(array.buffers != null);
+    assert(array.n_buffers >= 2);
+
+    const len: usize = @intCast(array.length);
+    if (len == 0) return &.{};
+
+    const offset: usize = @intCast(array.offset);
+    const data_ptr: [*]const T = @ptrCast(@alignCast(array.buffers.?[1].?));
+    return data_ptr[offset .. offset + len];
+}
+
 /// Extracts an optional LSB-first validity bitmap from an Arrow array.
 /// Returns `null` when `null_count == 0` or `buffers[0]` is null.
 pub fn validityFromArrow(array: *const ArrowArray) ?ValidityBitmap {
@@ -97,10 +113,8 @@ pub fn updateFromArrow(
         return;
     }
 
-    assert(array.n_buffers >= 2);
-    if (len == 0) return;
-    const data_ptr: [*]const T = @ptrCast(@alignCast(buffers[1].?));
-    const values = data_ptr[offset .. offset + len];
+    const values = fixedValuesFromArrow(T, array);
+    if (values.len == 0) return;
 
     if (validity) |bitmap| {
         for (values, 0..) |value, index| {
