@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const ArrowArray = @import("arrow.zig").ArrowArray;
 const types = @import("types.zig");
 
 const sample_strings = [_][]const u8{
@@ -59,6 +60,95 @@ fn fillAccumulator(comptime C: type, comptime T: type, source: anytype) C {
         acc.update(drawValue(T, source));
     }
     return acc;
+}
+
+/// Drawn nullable primitive column encoded for Arrow C Data Interface tests.
+pub fn DrawnArrowColumn(comptime T: type, comptime total_len: usize) type {
+    const bitmap_len = (total_len + 7) / 8;
+    return struct {
+        column: [total_len]?T,
+        values: [total_len]T,
+        bitmap_bytes: [bitmap_len]u8,
+        buffers: [2]?*const anyopaque,
+        offset: usize,
+        len: usize,
+        null_count: i64,
+
+        pub fn array(self: *const @This()) ArrowArray {
+            return .{
+                .length = @intCast(self.len),
+                .null_count = if (self.null_count == 0) 0 else -1,
+                .offset = @intCast(self.offset),
+                .n_buffers = 2,
+                .n_children = 0,
+                .buffers = @ptrCast(&self.buffers),
+                .children = null,
+                .dictionary = null,
+                .release = null,
+                .private_data = null,
+            };
+        }
+    };
+}
+
+/// Draws a nullable `?T` column and encodes it into Arrow primitive + validity buffers.
+pub fn fillArrowColumn(
+    comptime T: type,
+    comptime total_len: usize,
+    out: *DrawnArrowColumn(T, total_len),
+    offset: usize,
+    len: usize,
+    source: anytype,
+) void {
+    out.values = @splat(0);
+    out.bitmap_bytes = @splat(0);
+    out.offset = offset;
+    out.len = len;
+    out.null_count = 0;
+
+    for (&out.column, 0..) |*slot, i| {
+        const is_null = (drawByte(source) & 3) == 0;
+        if (is_null) {
+            slot.* = null;
+            if (i >= offset and i < offset + len) {
+                out.null_count += 1;
+            }
+        } else {
+            const value = drawValue(T, source);
+            slot.* = value;
+            out.values[i] = value;
+            const shift: u3 = @intCast(i & 7);
+            out.bitmap_bytes[i >> 3] |= @as(u8, 1) << shift;
+        }
+    }
+
+    out.buffers = .{
+        @ptrCast(&out.bitmap_bytes),
+        @ptrCast(&out.values),
+    };
+}
+
+/// Oracle test: draws a nullable `?T` column, runs the plain `update()` loop
+/// as the oracle, and asserts `op.updateFromArrow` produces the same output.
+pub fn expectArrowOracle(comptime op: anytype, comptime T: type, source: anytype) !void {
+    if (T == []const u8 or T == bool) return;
+    const C = comptime op.Combinator(T);
+
+    // Leading/trailing slots exercise non-zero Arrow `offset`.
+    var drawn: DrawnArrowColumn(T, 10) = undefined;
+    fillArrowColumn(T, 10, &drawn, 1, 8, source);
+    const array = drawn.array();
+
+    var oracle = C.init();
+    for (drawn.column[drawn.offset .. drawn.offset + drawn.len]) |maybe_value| {
+        if (maybe_value) |value| {
+            oracle.update(value);
+        }
+    }
+
+    var actual = C.init();
+    op.updateFromArrow(T, &actual, &array);
+    try expectOutputsEqual(actual.finalize(), oracle.finalize());
 }
 
 pub fn expectOutputsEqual(actual: anytype, expected: @TypeOf(actual)) !void {
