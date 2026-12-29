@@ -30,18 +30,23 @@ same column deduplicate shared `BaseOp`s during lowering.
 
 ## Zig UX (comptime graph)
 
-In Zig, the graph is `comptime` and lowers directly to `Fused(T, ops)` with zero runtime dispatch
-(`bucket_len_ns` stays a runtime value so changing tile duration does not recompile a new type).
+In Zig, the graph is `comptime` and lowers directly to `Fused(T, ops)` with zero runtime dispatch.
+`bucket_len` and `allowed_lateness` stay **runtime** values to avoid comptime instantiation
+explosion (changing tile duration or lateness does not compile a new type).
 
 ```zig
+pub const TileSpec = struct {
+    bucket_len: i64,               // > 0, unit-agnostic ticks
+    allowed_lateness: ?i64 = null, // null = emit-on-run-change; non-null = watermark
+};
+
 const ts  = algecat.col(i64, 0);
 const val = algecat.col(f64, 1);
 
 const stats  = algecat.agg(val, &.{ .sum, .count, .min });
-const hourly = algecat.tile(stats, .{
-    .by = ts,
+const hourly = algecat.tile(stats, ts, .{
     .bucket_len = hour,
-    // later: .allowed_lateness = 5 * minute,
+    .allowed_lateness = 5 * minute, // or null for emit-on-run-change
 });
 // later:
 const last_24h = algecat.window(hourly, .{ .max_width = 24 });
@@ -83,7 +88,11 @@ algecat_node_t val   = algecat_col(g, 1, ALGECAT_F64);
 algecat_node_t stats = algecat_agg(g, val, (algecat_op_t[]){
     ALGECAT_OP_SUM, ALGECAT_OP_COUNT, ALGECAT_OP_MIN,
 }, 3);
-algecat_node_t hourly = algecat_tile(g, stats, ts, 3600LL * 1000 * 1000 * 1000);
+algecat_node_t hourly = algecat_tile(
+    g, stats, ts,
+    3600LL * 1000 * 1000 * 1000, /* bucket_len */
+    300LL * 1000 * 1000 * 1000   /* allowed_lateness (or < 0 / optional flag for none) */
+);
 /* later:
 algecat_node_t last_24h = algecat_window(g, hourly, 24);
 algecat_node_t last_7d  = algecat_window(g, hourly, 168);
@@ -118,9 +127,13 @@ algecat_graph_destroy(g);
   merged downstream by `bucket_start` — valid because all ops are commutative monoids (and future
   `First`/`Last`/`FirstK`/`LastK` stay commutative by keying on `event_ts` via `ArgMin`/`ArgMax`
   or bounded heaps, Chronon-style).
-- **Optional watermark (`allowed_lateness`):** belongs on the `tile` node so callers can configure
-  different lateness bounds per context (e.g. close once `max_seen_ts - allowed_lateness >=
-  bucket_end` for streaming sinks, or omit it for emit-on-run-change in batch/backfill).
+- **Optional watermark (`allowed_lateness`, P0 runtime field):** included in `TileSpec` as `?i64`
+  so callers can configure different lateness bounds per context without multiplying comptime types.
+  - `allowed_lateness == null`: single active bucket, zero allocation, emit partial tiles on run
+    change.
+  - `allowed_lateness != null`: caller passes an explicit `Allocator` for open buckets and closes
+    each bucket once `max_seen_ts - allowed_lateness >= bucket_end` (still open: drop rows arriving
+    after a bucket closed vs. emit them as late partials).
 - **Null timestamps:** drop the row (`comptime ts_nullable: bool` compiles the check out when
   non-nullable).
 - **Empty time gaps:** sparse emission (only emit buckets that saw at least one row).
