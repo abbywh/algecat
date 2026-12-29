@@ -38,7 +38,11 @@ const ts  = algecat.col(i64, 0);
 const val = algecat.col(f64, 1);
 
 const stats  = algecat.agg(val, &.{ .sum, .count, .min });
-const hourly = algecat.tile(stats, .{ .by = ts, .bucket_len_ns = hour_ns });
+const hourly = algecat.tile(stats, .{
+    .by = ts,
+    .bucket_len = hour,
+    // later: .allowed_lateness = 5 * minute,
+});
 // later:
 const last_24h = algecat.window(hourly, .{ .max_width = 24 });
 const last_7d  = algecat.window(hourly, .{ .max_width = 168 });
@@ -114,6 +118,9 @@ algecat_graph_destroy(g);
   merged downstream by `bucket_start` — valid because all ops are commutative monoids (and future
   `First`/`Last`/`FirstK`/`LastK` stay commutative by keying on `event_ts` via `ArgMin`/`ArgMax`
   or bounded heaps, Chronon-style).
+- **Optional watermark (`allowed_lateness`):** belongs on the `tile` node so callers can configure
+  different lateness bounds per context (e.g. close once `max_seen_ts - allowed_lateness >=
+  bucket_end` for streaming sinks, or omit it for emit-on-run-change in batch/backfill).
 - **Null timestamps:** drop the row (`comptime ts_nullable: bool` compiles the check out when
   non-nullable).
 - **Empty time gaps:** sparse emission (only emit buckets that saw at least one row).
