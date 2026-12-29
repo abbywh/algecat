@@ -116,6 +116,43 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
     - Direct `arrow-array` FFI conversion via `to_raw` into `*const ArrowSchema` / `*const ArrowArray` for zero-copy batch ingestion.
     - Direct adapters for DataFusion's `Accumulator` trait (`update_batch`, `merge_batch`, `evaluate`, and `state()` serialization/deserialization for distributed shuffles) without requiring a UDF wrapper.
     - Future `GroupsAccumulator` adapter once grouped aggregation lands, passing `group_indices` + Arrow batches straight to algecat without per-group dynamic dispatch.
+
+    Sketch — feeding simple rows/values directly:
+    ```rust
+    let mut sum = algecat::Sum::<i64>::new();
+    sum.update(10);
+    sum.update_slice(&[20, 30, 40]);
+
+    let mut other = algecat::Sum::<i64>::new();
+    other.update(5);
+    sum.merge(&other);
+    assert_eq!(sum.finalize(), 105);
+    ```
+
+    Sketch — implementing DataFusion's `Accumulator` directly:
+    ```rust
+    impl Accumulator for AlgecatSum<i64> {
+        fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+            let (array, schema) = arrow_array::ffi::to_ffi(&values[0].to_data())?;
+            self.inner.update_arrow(&schema, &array)?;
+            Ok(())
+        }
+
+        fn state(&mut self) -> Result<Vec<ScalarValue>> {
+            Ok(vec![ScalarValue::from(self.inner.finalize())])
+        }
+
+        fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
+            let (array, schema) = arrow_array::ffi::to_ffi(&states[0].to_data())?;
+            self.inner.update_arrow(&schema, &array)?;
+            Ok(())
+        }
+
+        fn evaluate(&mut self) -> Result<ScalarValue> {
+            Ok(ScalarValue::from(self.inner.finalize()))
+        }
+    }
+    ```
 - **Versioning & safety:**
   - Version the C ABI structs/symbols, keep all functions returning explicit status codes, and validate ABI layout/sizes with comptime assertions.
 
