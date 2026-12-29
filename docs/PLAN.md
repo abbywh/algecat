@@ -111,7 +111,11 @@ Because algecat is zero-dependency and targets Arrow's C Data Interface, both Ru
   - Ship a minimal `include/algecat.h` (pure C99, matching `ArrowSchema` / `ArrowArray` structs) usable directly from C++ (with a thin RAII wrapper class) and from Rust (`extern "C"` bindings or `bindgen`).
 - **Ergonomic thin wrappers:**
   - **C++:** RAII handle wrappers, `std::span` / Arrow C Data Interface adapters, and typed `finalize()` results.
-  - **Rust:** Safe wrapper crate with `Drop` for cleanup, `Send`/`Sync` where appropriate, and zero-copy `arrow-array` FFI conversion via `to_raw`.
+  - **Rust (DataFusion-ready):**
+    - Real typed handles implementing `Drop` (and `Send`/`Sync` where valid) wrapping the opaque C ABI handles — no raw pointers exposed to callers.
+    - Direct `arrow-array` FFI conversion via `to_raw` into `*const ArrowSchema` / `*const ArrowArray` for zero-copy batch ingestion.
+    - First-class adapters for DataFusion's `AggregateUDFImpl` / `Accumulator` traits (`update_batch`, `merge_batch`, `evaluate`, and `state()` serialization/deserialization for distributed shuffles).
+    - Future `GroupsAccumulator` adapter once grouped aggregation lands, passing `group_indices` + Arrow batches straight to algecat without per-group dynamic dispatch.
 - **Versioning & safety:**
   - Version the C ABI structs/symbols, keep all functions returning explicit status codes, and validate ABI layout/sizes with comptime assertions.
 
