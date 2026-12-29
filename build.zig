@@ -39,6 +39,7 @@ pub fn build(b: *std.Build) void {
         // Later on we'll use this module as the root module of a test executable
         // which requires us to specify a target.
         .target = target,
+        .optimize = optimize,
     });
 
     // Here we define an executable. An executable needs to have a root module
@@ -139,6 +140,17 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+
+    // Coverage-guided fuzzing requires LLVM sanitizer coverage instrumentation,
+    // which Zig's self-hosted x86_64 backend on Linux does not emit yet.
+    const fuzz_tests = b.addTest(.{
+        .name = "fuzz",
+        .root_module = mod,
+        .use_llvm = true,
+    });
+    const run_fuzz_tests = b.addRunArtifact(fuzz_tests);
+    const fuzz_step = b.step("fuzz", "Run fuzz tests (pass --fuzz=N)");
+    fuzz_step.dependOn(&run_fuzz_tests.step);
 
     const lint_exe = b.addExecutable(.{
         .name = "tiger-style-lint",

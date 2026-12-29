@@ -1,4 +1,3 @@
-
 name: CI
 
 on:
@@ -27,12 +26,14 @@ jobs:
       - name: Run TigerStyle lint
         run: zig build lint
 
-      - name: Run tests
+      - name: Run tests (Debug)
         run: zig build test --summary all
 
-      - name: Run fuzz tests
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: zig build test --fuzz=10K
+      - name: Run tests (ReleaseSafe)
+        run: zig build test -Doptimize=ReleaseSafe --summary all
+
+      - name: Run smoke fuzz tests
+        run: zig build fuzz --fuzz=10K
 
       - name: Build
         run: zig build
