@@ -7,7 +7,7 @@ const types = @import("../types.zig");
 
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
-    const is_int = @typeInfo(T) == .int;
+    const is_int = types.isInt(T);
     const lanes: usize = 8;
     const Vec = @Vector(lanes, T);
 
