@@ -129,6 +129,48 @@ pub fn Fused(comptime T: type, comptime ops: []const Op) type {
     };
 }
 
+/// Computes average on top of `Fused(T, &.{ .sum, .count })`.
+pub fn Average(comptime T: type) type {
+    types.assertNumeric(T);
+    const Inner = Fused(T, &.{ .sum, .count });
+
+    return struct {
+        const Self = @This();
+
+        inner: Inner,
+
+        pub fn init() Self {
+            return .{ .inner = Inner.init() };
+        }
+
+        pub fn update(self: *Self, value: T) void {
+            self.inner.update(value);
+        }
+
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            self.inner.bulkMerge(values);
+        }
+
+        pub fn updateFromArrow(
+            self: *Self,
+            comptime nullable: bool,
+            array: *const ArrowArray,
+        ) void {
+            self.inner.updateFromArrow(nullable, array);
+        }
+
+        pub fn merge(self: *Self, other: *const Self) void {
+            self.inner.merge(&other.inner);
+        }
+
+        pub fn finalize(self: *const Self) ?f64 {
+            const out = self.inner.finalize();
+            if (out.count == 0) return null;
+            return types.toF64(T, out.sum) / @as(f64, @floatFromInt(out.count));
+        }
+    };
+}
+
 fn valuePolicyForOps(comptime ops: []const Op) laws.ValuePolicy {
     for (ops) |op| {
         if (laws.valuePolicyForOp(op) == .bounded_sum) {
@@ -223,6 +265,7 @@ fn checkAllSubsets(source: anytype) !void {
     try checkSubset(f64, &.{ .sum, .count, .min, .max, .variance }, source);
     try checkSubset(u32, &.{ .min, .max }, source);
     try checkSubset(i32, &.{ .sum, .sum }, source);
+    try checkSubset(i64, &.{ .sum, .average }, source);
     try checkSubset(i32, &.{.count}, source);
     try checkSubset(bool, &.{.count}, source);
     try checkSubset([]const u8, &.{.count}, source);
@@ -237,6 +280,13 @@ test "Fused deduplicates duplicate ops to a single BaseOp state" {
     const OneSum = Fused(i64, &.{.sum});
     try std.testing.expectEqual(@as(usize, 1), TwoSums.deps.len);
     try std.testing.expectEqual(@sizeOf(OneSum), @sizeOf(TwoSums));
+}
+
+test "Fused deduplicates overlapping sum and average BaseOps" {
+    const SumAndAvg = Fused(i64, &.{ .sum, .average });
+    const SumAndCount = Fused(i64, &.{ .sum, .count });
+    try std.testing.expectEqualSlices(BaseOp, &.{ .sum, .count }, SumAndAvg.deps);
+    try std.testing.expectEqual(@sizeOf(SumAndCount), @sizeOf(SumAndAvg));
 }
 
 test "Fused count-only never dereferences value buffer" {
