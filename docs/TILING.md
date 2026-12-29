@@ -120,6 +120,19 @@ algecat_graph_destroy(g);
 
 ---
 
+## Later Extensions (Rust / DataFusion)
+
+- **Typed Rust builder:** wrap `algecat_graph_t` in phantom-typed handles (`Col<T>`, `Agg`, `Tile`)
+  with trait bounds mirroring Zig's comptime `(op, T)` checks — no raw `node_id`s exposed.
+- **Zero-copy Arrow output:** prefer `algecat_drain_arrow(plan, &out_schema, &out_array)` (with a
+  `release` callback) over C `on_tile` callbacks so Rust can call `arrow_array::ffi::from_ffi` and
+  return a native `RecordBatch`.
+- **DataFusion adapters:** `Accumulator` / `GroupsAccumulator` over compiled `agg` nodes, plus a
+  small translator mapping `AggregateFunctionExpr` (`sum`, `count`, `min`, `max`, `avg`,
+  `var_pop`) and `date_bin` expressions straight into `col` / `agg` / `tile` nodes.
+
+---
+
 ## Test Plan
 
 - **Graph validation:** reject cycles, unknown `node_id`s, and unsupported `(op, col_type)` pairs.
