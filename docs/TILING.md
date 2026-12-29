@@ -1,50 +1,54 @@
 # Tiling Plan
 
-Tiling turns timestamped batch streams into fixed time-bucketed partial monoid states ("tiles")
-that can be merged, cached, or re-windowed across horizons (1h, 24h, 7d) without touching raw rows
-again.
-
-## 3-Stage Pipeline
+Algecat pipelines are built as a small DAG of **nodes and edges**: callers describe columns,
+aggregates, time tiles, and (later) windows as pure data, then compile and push Arrow batches.
 
 ```mermaid
 graph LR
-    A[Tile Producer] --> B[Combiners]
-    B --> C[Reducers / Mergers]
+    TS[col: ts] --> T[tile: 1h]
+    VAL[col: val] --> A[agg: sum, count, min]
+    A --> T
+    T --> W1[window: 24h]
+    T --> W2[window: 7d]
 ```
 
-1. **Tile Producer** — splits input rows into contiguous time-bucket runs according to
-   `TileSpec`. Knows nothing about aggregates or window width.
-2. **Combiners** *(built)* — fold each slice using `AggSpec` lowered to `Fused(T, ops)`.
-3. **Reducers / Mergers** *(deferred)* — consume finished tiles and apply window bounds such as
-   `max_width` (e.g. keep/fold the last 24 hourly tiles or 7 daily tiles).
+## Node Kinds
+
+1. **`col`** — a typed input column (`ts: i64`, `val: f64`).
+2. **`agg`** *(built)* — `Op`s over a column node; lowers to `Fused(T, ops)` and the stateless
+   kernels in `src/kernels/laned.zig` and `src/kernels/count.zig`.
+3. **`tile`** *(next)* — time-buckets an `agg` node by a timestamp column node (`bucket_len_ns`).
+   Knows nothing about window width.
+4. **`window` / reduce** *(deferred)* — consumes a `tile` node and applies `max_width` (e.g. last
+   24 hourly tiles, last 7 daily tiles).
+
+Edges are simply references to upstream nodes. Fan-out is free: one `hourly` tile node can feed
+both `last_24h` and `last_7d` without re-reading raw rows, and multiple `agg` nodes referencing the
+same column deduplicate shared `BaseOp`s during lowering.
 
 ---
 
-## Core Specs (Zig)
+## Zig UX (comptime graph)
+
+In Zig, the graph is `comptime` and lowers directly to `Fused(T, ops)` with zero runtime dispatch
+(`bucket_len_ns` stays a runtime value so changing tile duration does not recompile a new type).
 
 ```zig
-pub const TileSpec = struct {
-    bucket_len_ns: i64, // > 0 (time length of each tile)
-};
+const ts  = algecat.col(i64, 0);
+const val = algecat.col(f64, 1);
 
-pub const AggSpec = struct {
-    op: Op,
-    // later: col: usize,
-};
+const stats  = algecat.agg(val, &.{ .sum, .count, .min });
+const hourly = algecat.tile(stats, .{ .by = ts, .bucket_len_ns = hour_ns });
+// later:
+const last_24h = algecat.window(hourly, .{ .max_width = 24 });
+const last_7d  = algecat.window(hourly, .{ .max_width = 168 });
 ```
-
-- **`TileSpec`** is runtime: changing `bucket_len_ns` does not instantiate a new compiled type.
-  Window width (`max_width`) lives on the **reducer/merger side**, not here.
-- **`AggSpec`** is comptime: lowers straight to `Fused(T, ops)` (deduplicated `BaseOp`s, full
-  SIMD via `src/kernels/laned.zig` and `src/kernels/count.zig`).
-- Tiling composes around any combinator instead of adding `tiled_*` variants to `Op` / `BaseOp`.
 
 ### Internal Mechanics (owned by algecat)
 
 - **Bucket key:** `bucket_start_ns = @divFloor(ts, bucket_len_ns) * bucket_len_ns`.
-- **Cross-batch state:** tracks `current_bucket_start_ns: ?i64`. When a batch continues the same
-  bucket, it folds into the current tile state; when the bucket advances, it emits the completed
-  tile and resets the accumulator.
+- **Cross-batch state:** tracks `current_bucket_start_ns: ?i64`. Continuing the same bucket folds
+  into the current tile state; advancing emits the completed tile and resets the accumulator.
 - **Zero-copy Arrow slicing:** `ArrowArray.slice(start, len)` adjusts `offset` and `length`, sets
   **`null_count = if (parent.null_count == 0) 0 else -1`** (parent's positive count is invalid for
   a sub-slice), and sets **`release = null`** (parent keeps ownership).
@@ -59,119 +63,68 @@ pub fn Tile(comptime C: type) type {
 }
 ```
 
-### Edge Cases to Settle Before Coding Stage 1
+---
 
-- **Ordering:** assume sorted timestamps per stream first (returning an error on regression), vs.
-  emitting separate partial tiles for out-of-order rows and letting Stage 3 merge them by
-  `bucket_start_ns`.
+## C / Rust UX (runtime graph)
+
+At the C ABI boundary, `algecat_graph_t` is a small runtime DAG of integer `node_id`s that
+compiles down to the pre-specialized Zig kernels. Per-batch dispatch overhead is negligible once
+work runs inside the vectorized `laned` / `count` kernels.
+
+```c
+algecat_graph_t *g = algecat_graph_create();
+
+algecat_node_t ts    = algecat_col(g, 0, ALGECAT_I64);
+algecat_node_t val   = algecat_col(g, 1, ALGECAT_F64);
+algecat_node_t stats = algecat_agg(g, val, (algecat_op_t[]){
+    ALGECAT_OP_SUM, ALGECAT_OP_COUNT, ALGECAT_OP_MIN,
+}, 3);
+algecat_node_t hourly = algecat_tile(g, stats, ts, 3600LL * 1000 * 1000 * 1000);
+/* later:
+algecat_node_t last_24h = algecat_window(g, hourly, 24);
+algecat_node_t last_7d  = algecat_window(g, hourly, 168);
+*/
+
+algecat_plan_t *plan = NULL;
+algecat_compile(g, &hourly, 1, &plan);
+
+for (size_t i = 0; i < batch_count; i++) {
+    algecat_push_arrow(plan, schemas, batches[i], 2);
+}
+
+algecat_flush(plan);
+algecat_plan_destroy(plan);
+algecat_graph_destroy(g);
+```
+
+- Pure declarative DAG — easy to inspect, validate (cycles, type mismatches), and lower before
+  touching a single row.
+- No hardcoded single-tiler API shape; new node kinds (`window`, multi-column `agg`) are one extra
+  constructor.
+- No giant query optimizer: each node is a small tagged struct with input `node_id`s.
+- Rust wrappers can expose typed node handles over `algecat_graph_t` / `algecat_plan_t` with
+  `Drop` and pass Arrow arrays directly via `to_ffi` / `to_raw`.
+
+---
+
+## Edge Cases to Settle Before Coding
+
+- **Ordering:** assume sorted timestamps first (error on regression), vs. emitting separate partial
+  tiles for out-of-order rows and merging by `bucket_start_ns` downstream.
 - **Null timestamps:** drop vs. return error.
 - **Empty time gaps:** sparse emission (only emit buckets that saw at least one row).
 - **Units:** `i64` nanoseconds (`timestamp[ns]`), or unit-agnostic `i64` ticks where caller keeps
   `ts` and `bucket_len` in matching units.
+- **Tile output delivery at C ABI:** pull/drain buffer on `plan` vs. callback `on_tile` vs. opaque
+  `algecat_tile_t` handles.
 
 ---
 
-## C UX (`include/algecat.h`)
+## Test Plan
 
-Callers declare `TileSpec` and `AggSpec` once, push timestamp + value Arrow arrays, and flush at
-end-of-stream. Algecat owns bucketing, slicing, `null_count` / `release` safety, and resetting the
-accumulator between tiles.
-
-```c
-typedef struct {
-    int64_t bucket_len_ns; /* > 0 */
-} algecat_tile_spec_t;
-
-typedef struct {
-    algecat_op_t op;
-    /* later: size_t col; */
-} algecat_agg_spec_t;
-
-typedef void (*algecat_on_tile_fn)(
-    int64_t bucket_start_ns,
-    const algecat_tile_t *tile, /* open question: opaque state handle vs finalized struct */
-    void *ctx
-);
-
-algecat_status_t algecat_tiler_create(
-    algecat_tiler_t **out,
-    const algecat_tile_spec_t *tile_spec,
-    const algecat_agg_spec_t *agg_specs,
-    size_t agg_count
-);
-
-algecat_status_t algecat_tiler_push_arrow(
-    algecat_tiler_t *tiler,
-    const struct ArrowSchema *ts_schema,
-    const struct ArrowArray *ts_batch,
-    const struct ArrowSchema *val_schema,
-    const struct ArrowArray *val_batch,
-    algecat_on_tile_fn on_tile,
-    void *ctx
-);
-
-algecat_status_t algecat_tiler_flush(
-    algecat_tiler_t *tiler,
-    algecat_on_tile_fn on_tile,
-    void *ctx
-);
-
-void algecat_tiler_destroy(algecat_tiler_t *tiler);
-```
-
-### Example
-
-```c
-algecat_tile_spec_t tile_spec = {
-    .bucket_len_ns = 60LL * 1000 * 1000 * 1000, /* 1-minute tiles */
-};
-
-algecat_agg_spec_t agg_specs[] = {
-    { .op = ALGECAT_OP_SUM },
-    { .op = ALGECAT_OP_COUNT },
-    { .op = ALGECAT_OP_MIN },
-};
-
-algecat_tiler_t *tiler = NULL;
-algecat_tiler_create(&tiler, &tile_spec, agg_specs, 3);
-
-for (size_t i = 0; i < batch_count; i++) {
-    algecat_tiler_push_arrow(
-        tiler,
-        ts_schema, &ts_batches[i],
-        val_schema, &val_batches[i],
-        on_tile, ctx
-    );
-}
-
-algecat_tiler_flush(tiler, on_tile, ctx);
-algecat_tiler_destroy(tiler);
-```
-
-### Notes on the C/Rust boundary
-- No manual slicing, `null_count` bookkeeping, or accumulator resets in caller code.
-- `algecat_tile_t` lifetime is scoped to `on_tile` unless the caller clones/serializes it for a
-  merger or store.
-- Open decision: whether `on_tile` hands back an opaque `algecat_tile_t *` (composable with future
-  mergers and serialization) or finalized values (or exposes a helper to finalize inside `on_tile`).
-- Rust wrappers can implement `Drop` over `algecat_tiler_t` and pass Arrow arrays directly via
-  `to_ffi` / `to_raw`.
-
----
-
-## Later Extensions
-
-- **Reducers / Mergers (Stage 3):** consume `Tile(C)` with `merge` and own window bounds such as
-  `max_width` (two-stack monoid queue, ring buffers, or disk/KV sinks).
-- **Multi-column `AggSpec`:** add `col: usize` once `RecordBatch` lands.
-
----
-
-## Test Plan for Stage 1
-
-- **Bucket invariants:** `bucket_start_ns` is aligned to `bucket_len_ns` (including negative
-  timestamps via `@divFloor`), contiguous runs match bucket boundaries, total rows match batch
-  length.
+- **Graph validation:** reject cycles, unknown `node_id`s, and unsupported `(op, col_type)` pairs.
+- **Bucket invariants:** `bucket_start_ns` aligned via `@divFloor` (including negative timestamps),
+  contiguous runs match bucket boundaries, total rows match batch length.
 - **Boundary & cross-batch cases:** `length = 0`, single-row batch, bucket continuing across
   batches, batch spanning 3+ buckets, sparse gaps, and `flush`.
 - **`ArrowArray.slice` safety:** `null_count == 0` stays `0`, `null_count > 0` becomes `-1`,
