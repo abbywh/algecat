@@ -115,33 +115,30 @@ pub fn Count(comptime T: type) type {
             array: *const ArrowArray,
         ) void {
             std.debug.assert(array.length >= 0);
+            if (!nullable) std.debug.assert(array.null_count == 0);
+
             const len: usize = @intCast(array.length);
-            if (!nullable) {
-                std.debug.assert(array.null_count == 0);
+
+            // case 1: the null count is known to be 0
+            if (!nullable or array.null_count == 0) {
                 self.state += len;
                 return;
             }
-            if (array.null_count == 0) {
-                self.state += len;
-                return;
-            }
+
+            // case 2: arrow has already counted nulls
             if (array.null_count > 0) {
                 const nulls: usize = @intCast(array.null_count);
                 std.debug.assert(nulls <= len);
                 self.state += len - nulls;
                 return;
             }
+
+            // case 3: nulls have not yet been counted (-1)
             const bitmap = defaults.validityFromArrow(array) orelse {
                 self.state += len;
                 return;
             };
-            var valid_count: u64 = 0;
-            for (0..len) |index| {
-                if (bitmap.isValid(index)) {
-                    valid_count += 1;
-                }
-            }
-            self.state += valid_count;
+            self.state += bitmap.countValid(len);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {

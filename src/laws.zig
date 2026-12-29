@@ -1,7 +1,9 @@
 const std = @import("std");
 const assert = std.debug.assert;
 
-const ArrowArray = @import("arrow.zig").ArrowArray;
+const arrow = @import("arrow.zig");
+const ArrowArray = arrow.ArrowArray;
+const ArrowSchema = arrow.ArrowSchema;
 const types = @import("types.zig");
 
 pub const arrow_column_len_max: usize = 256;
@@ -581,11 +583,34 @@ fn runArrowBatchCheck(
         }
     }
 
+    const base_schema: ArrowSchema = .{
+        .format = null,
+        .name = null,
+        .metadata = null,
+        .flags = 0,
+        .n_children = 0,
+        .children = null,
+        .dictionary = null,
+        .release = null,
+        .private_data = null,
+    };
+
     if (array.null_count == 0) {
         var actual_non_null = actual.*;
         op.updateFromArrow(T, false, &actual_non_null, &array);
         try expectOutputsEqualForInput(T, actual_non_null.finalize(), oracle.finalize());
+
+        var actual_schema_non_null = actual.*;
+        op.updateFromArrowWithSchema(T, &actual_schema_non_null, &base_schema, &array);
+        try expectOutputsEqualForInput(T, actual_schema_non_null.finalize(), oracle.finalize());
     }
+
+    var nullable_schema = base_schema;
+    nullable_schema.flags = arrow.ARROW_FLAG_NULLABLE;
+    var actual_schema_nullable = actual.*;
+    op.updateFromArrowWithSchema(T, &actual_schema_nullable, &nullable_schema, &array);
+    try expectOutputsEqualForInput(T, actual_schema_nullable.finalize(), oracle.finalize());
+
     op.updateFromArrow(T, true, actual, &array);
     try expectOutputsEqualForInput(T, actual.finalize(), oracle.finalize());
 }
