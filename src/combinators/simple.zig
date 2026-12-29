@@ -153,60 +153,6 @@ pub fn Max(comptime T: type) type {
     };
 }
 
-pub fn First(comptime T: type) type {
-    return struct {
-        const Self = @This();
-
-        state: ?T,
-
-        pub fn init() Self {
-            return .{ .state = null };
-        }
-
-        pub fn update(self: *Self, value: T) void {
-            if (self.state == null) {
-                self.state = value;
-            }
-        }
-
-        pub fn merge(self: *Self, other: *const Self) void {
-            if (self.state == null) {
-                self.state = other.state;
-            }
-        }
-
-        pub fn finalize(self: *const Self) ?T {
-            return self.state;
-        }
-    };
-}
-
-pub fn Last(comptime T: type) type {
-    return struct {
-        const Self = @This();
-
-        state: ?T,
-
-        pub fn init() Self {
-            return .{ .state = null };
-        }
-
-        pub fn update(self: *Self, value: T) void {
-            self.state = value;
-        }
-
-        pub fn merge(self: *Self, other: *const Self) void {
-            if (other.state != null) {
-                self.state = other.state;
-            }
-        }
-
-        pub fn finalize(self: *const Self) ?T {
-            return self.state;
-        }
-    };
-}
-
 pub fn Variance(comptime T: type) type {
     types.assertNumeric(T);
 
