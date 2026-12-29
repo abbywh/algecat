@@ -39,6 +39,9 @@ pub fn assertCombinator(comptime C: type) void {
     if (!@hasDecl(C, "update")) {
         @compileError(@typeName(C) ++ " must declare pub fn update(*Self, Input) void");
     }
+    if (!@hasDecl(C, "bulkMerge")) {
+        @compileError(@typeName(C) ++ " must declare pub fn bulkMerge(*Self, []const Input) void");
+    }
     if (!@hasDecl(C, "merge")) {
         @compileError(@typeName(C) ++ " must declare pub fn merge(*Self, *const Self) void");
     }
@@ -55,6 +58,23 @@ pub fn assertCombinator(comptime C: type) void {
     }
     if (update_info.@"fn".return_type != void) {
         @compileError(@typeName(C) ++ ".update must return void");
+    }
+
+    const input_type = update_info.@"fn".param_types[1] orelse {
+        @compileError(@typeName(C) ++ ".update input parameter must have a concrete type");
+    };
+    const bulk_info = @typeInfo(@TypeOf(C.bulkMerge));
+    if (bulk_info != .@"fn" or bulk_info.@"fn".param_types.len != 2) {
+        @compileError(@typeName(C) ++ ".bulkMerge must take (*Self, []const Input)");
+    }
+    if (bulk_info.@"fn".param_types[0] != *C) {
+        @compileError(@typeName(C) ++ ".bulkMerge first parameter must be *Self");
+    }
+    if (bulk_info.@"fn".param_types[1] != []const input_type) {
+        @compileError(@typeName(C) ++ ".bulkMerge second parameter must be []const Input");
+    }
+    if (bulk_info.@"fn".return_type != void) {
+        @compileError(@typeName(C) ++ ".bulkMerge must return void");
     }
 
     const merge_info = @typeInfo(@TypeOf(C.merge));

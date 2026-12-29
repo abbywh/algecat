@@ -2,6 +2,12 @@ const std = @import("std");
 
 const types = @import("../types.zig");
 
+pub fn defaultBulkMerge(comptime T: type, self: anytype, values: []const T) void {
+    for (values) |value| {
+        self.update(value);
+    }
+}
+
 pub fn Sum(comptime T: type) type {
     types.assertNumeric(T);
 
@@ -18,6 +24,10 @@ pub fn Sum(comptime T: type) type {
 
         pub fn update(self: *Self, value: T) void {
             self.state += value;
+        }
+
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            defaultBulkMerge(T, self, values);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -53,6 +63,10 @@ pub fn Average(comptime T: type) type {
             self.state.count += 1;
         }
 
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            defaultBulkMerge(T, self, values);
+        }
+
         pub fn merge(self: *Self, other: *const Self) void {
             self.state.sum += other.state.sum;
             self.state.count += other.state.count;
@@ -77,6 +91,10 @@ pub fn Count(comptime T: type) type {
         pub fn update(self: *Self, value: T) void {
             _ = value;
             self.state += 1;
+        }
+
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            self.state += values.len;
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -109,6 +127,10 @@ pub fn Min(comptime T: type) type {
             }
         }
 
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            defaultBulkMerge(T, self, values);
+        }
+
         pub fn merge(self: *Self, other: *const Self) void {
             if (other.state) |other_value| {
                 self.update(other_value);
@@ -139,6 +161,10 @@ pub fn Max(comptime T: type) type {
             } else {
                 self.state = value;
             }
+        }
+
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            defaultBulkMerge(T, self, values);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {
@@ -181,6 +207,10 @@ pub fn Variance(comptime T: type) type {
             self.state.mean += delta / @as(f64, @floatFromInt(self.state.count));
             const delta2 = x - self.state.mean;
             self.state.m2 += delta * delta2;
+        }
+
+        pub fn bulkMerge(self: *Self, values: []const T) void {
+            defaultBulkMerge(T, self, values);
         }
 
         pub fn merge(self: *Self, other: *const Self) void {

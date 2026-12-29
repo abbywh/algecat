@@ -137,4 +137,20 @@ pub fn expectMonoidLaws(
         ba.merge(&a);
         try expectOutputsEqual(ab.finalize(), ba.finalize());
     }
+
+    // Bulk merge equivalence: bulkMerge(batch) == calling update() for each value.
+    const batch_len = drawByte(source) % 5;
+    var batch_buf: [4]T = undefined;
+    for (batch_buf[0..batch_len]) |*slot| {
+        slot.* = drawValue(T, source);
+    }
+    const batch = batch_buf[0..batch_len];
+
+    var bulk = C.init();
+    bulk.bulkMerge(batch);
+    var sequential = C.init();
+    for (batch) |value| {
+        sequential.update(value);
+    }
+    try expectOutputsEqual(bulk.finalize(), sequential.finalize());
 }
