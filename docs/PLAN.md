@@ -1,6 +1,8 @@
 # Algecat Roadmap: Multi-Op Fusion, Tuple/Row Types, and Windowing
 
-Algecat now has:
+Algecat provides swappable row-oriented and Arrow-columnar monoid accumulators behind the same algebra, so callers can ingest rows, slices, or zero-copy Arrow batches interchangeably and merge their states freely.
+
+It now has:
 - A zero-dependency Arrow C Data Interface ABI (`src/arrow.zig`, `ARROW_FLAG_NULLABLE`, `comptime nullable: bool`).
 - A comptime-verified monoid combinator contract (`src/types.zig` `assertCombinator`).
 - Vectorized single-column kernels (`Count`, `Sum`, `Average`, `Min`, `Max`) and `ValidityBitmap.chunks` / `countValid`.
