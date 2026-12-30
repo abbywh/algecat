@@ -91,13 +91,9 @@ fn updateState(
     state.updateFromArrow(val_nullable, &view);
 }
 
-fn RingStore(
-    comptime ValT: type,
-    comptime Acc: type,
-    comptime spec: TileSpec,
-    comptime inline_storage: bool,
-) type {
+fn RingStore(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) type {
     const capacity = comptime spec.maxOpenBuckets();
+    const inline_storage = capacity <= inline_ring_buckets_max;
     const Slot = struct {
         occupied: bool = false,
         acc: Acc = Acc.init(),
@@ -248,8 +244,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
 
     const Acc = AggNode.Combinator;
     const ValT = AggNode.Value;
-    const open_buckets_max = comptime spec.maxOpenBuckets();
-    const Store = RingStore(ValT, Acc, spec, open_buckets_max <= inline_ring_buckets_max);
+    const Store = RingStore(ValT, Acc, spec);
 
     return struct {
         const Self = @This();
