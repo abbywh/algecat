@@ -2,10 +2,13 @@ const std = @import("std");
 const assert = std.debug.assert;
 
 const ArrowArray = @import("arrow.zig").ArrowArray;
+const fused = @import("combinators/fused.zig");
+const Op = @import("op.zig").Op;
 const types = @import("types.zig");
 
 pub const NodeKind = enum {
     col,
+    agg,
 };
 
 fn isLegalInput(comptime T: type) bool {
@@ -30,6 +33,22 @@ pub fn Col(comptime T: type, comptime index: usize) type {
             assert(index < arrays.len);
             return arrays[index];
         }
+    };
+}
+
+/// Comptime aggregate node lowering `ops` over `ColNode` to `fused.Fused`.
+pub fn Agg(comptime ColNode: type, comptime ops: []const Op) type {
+    if (ColNode.node_kind != .col) {
+        @compileError("Agg expects a Col node");
+    }
+
+    const Comb = fused.Fused(ColNode.Value, ops);
+    return struct {
+        pub const node_kind: NodeKind = .agg;
+        pub const Column = ColNode;
+        pub const Value = ColNode.Value;
+        pub const agg_ops = ops;
+        pub const Combinator = Comb;
     };
 }
 

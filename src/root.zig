@@ -8,6 +8,7 @@ pub const fused = @import("combinators/fused.zig");
 pub const Fused = fused.Fused;
 pub const graph = @import("graph.zig");
 pub const Col = graph.Col;
+pub const Agg = graph.Agg;
 
 test {
     std.testing.refAllDecls(@This());
