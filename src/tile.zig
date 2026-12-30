@@ -91,17 +91,23 @@ fn feedRun(
     state.updateFromArrow(val_nullable, &view);
 }
 
-fn InlineRing(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) type {
+fn RingStore(
+    comptime ValT: type,
+    comptime Acc: type,
+    comptime spec: TileSpec,
+    comptime inline_storage: bool,
+) type {
     const capacity = comptime spec.maxOpenBuckets();
     const Slot = struct {
         occupied: bool = false,
         acc: Acc = Acc.init(),
     };
+    const Slots = if (inline_storage) [capacity]Slot else []Slot;
 
     return struct {
         const Self = @This();
 
-        slots: [capacity]Slot = @splat(.{}),
+        slots: Slots = if (inline_storage) @splat(.{}) else &.{},
         head: usize = 0,
         head_index: i128 = 0,
         initialized: bool = false,
@@ -111,7 +117,24 @@ fn InlineRing(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) 
             return .{};
         }
 
-        fn deinit(_: *Self, _: std.mem.Allocator) void {}
+        fn deinit(self: *Self, gpa: std.mem.Allocator) void {
+            if (comptime !inline_storage) {
+                if (self.slots.len > 0) {
+                    gpa.free(self.slots);
+                    self.slots = &.{};
+                }
+            }
+            self.initialized = false;
+        }
+
+        fn ensureSlots(self: *Self, gpa: std.mem.Allocator) !void {
+            if (comptime !inline_storage) {
+                if (self.slots.len == 0) {
+                    self.slots = try gpa.alloc(Slot, capacity);
+                    @memset(self.slots, .{});
+                }
+            }
+        }
 
         fn popFront(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
             const slot = &self.slots[self.head];
@@ -146,6 +169,8 @@ fn InlineRing(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) 
             out: anytype,
             gpa: std.mem.Allocator,
         ) !void {
+            try self.ensureSlots(gpa);
+
             const idx = bucketIndex(bucket, spec.bucket_len);
             if (!self.initialized) {
                 self.head = 0;
@@ -209,94 +234,7 @@ fn InlineRing(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) 
     };
 }
 
-fn MapBuckets(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) type {
-    const BucketMap = std.AutoHashMapUnmanaged(i64, Acc);
-
-    return struct {
-        const Self = @This();
-
-        open_buckets: BucketMap = .empty,
-        max_seen_ts: ?i64 = null,
-
-        fn init() Self {
-            return .{};
-        }
-
-        fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            self.open_buckets.deinit(gpa);
-            self.open_buckets = .empty;
-        }
-
-        fn addRun(
-            self: *Self,
-            comptime val_nullable: bool,
-            bucket: i64,
-            val_array: *const ArrowArray,
-            val_bitmap: ?ValidityBitmap,
-            start: usize,
-            len: usize,
-            _: anytype,
-            gpa: std.mem.Allocator,
-        ) !void {
-            const gop = try self.open_buckets.getOrPut(gpa, bucket);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = Acc.init();
-            }
-            feedRun(ValT, Acc, val_nullable, gop.value_ptr, val_array, val_bitmap, start, len);
-        }
-
-        fn recordMaxTimestamp(self: *Self, ts: i64) void {
-            if (self.max_seen_ts) |current| {
-                self.max_seen_ts = @max(current, ts);
-            } else {
-                self.max_seen_ts = ts;
-            }
-        }
-
-        fn closeExpired(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
-            const max_ts = self.max_seen_ts orelse return;
-            var closed_keys: [64]i64 = undefined;
-            while (true) {
-                var closed_count: usize = 0;
-                var iter = self.open_buckets.iterator();
-                while (iter.next()) |entry| {
-                    if (isBucketClosed(
-                        entry.key_ptr.*,
-                        spec.bucket_len,
-                        max_ts,
-                        spec.allowed_lateness,
-                    )) {
-                        try out.append(gpa, .{
-                            .bucket_start = entry.key_ptr.*,
-                            .state = entry.value_ptr.*,
-                        });
-                        closed_keys[closed_count] = entry.key_ptr.*;
-                        closed_count += 1;
-                        if (closed_count == closed_keys.len) break;
-                    }
-                }
-                for (closed_keys[0..closed_count]) |key| {
-                    const removed = self.open_buckets.remove(key);
-                    assert(removed);
-                }
-                if (closed_count < closed_keys.len) break;
-            }
-        }
-
-        fn flush(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
-            var iter = self.open_buckets.iterator();
-            while (iter.next()) |entry| {
-                try out.append(gpa, .{
-                    .bucket_start = entry.key_ptr.*,
-                    .state = entry.value_ptr.*,
-                });
-            }
-            self.open_buckets.clearRetainingCapacity();
-        }
-    };
-}
-
-/// Time-bucketing tile combinator; selects inline ring vs map store from `spec` at comptime.
+/// Time-bucketing tile combinator; selects inline vs heap ring storage from `spec` at comptime.
 pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpec) type {
     if (AggNode.node_kind != .agg) {
         @compileError("Tile expects an Agg node");
@@ -311,10 +249,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
     const Acc = AggNode.Combinator;
     const ValT = AggNode.Value;
     const open_buckets_max = comptime spec.maxOpenBuckets();
-    const Store = if (open_buckets_max <= inline_ring_buckets_max)
-        InlineRing(ValT, Acc, spec)
-    else
-        MapBuckets(ValT, Acc, spec);
+    const Store = RingStore(ValT, Acc, spec, open_buckets_max <= inline_ring_buckets_max);
 
     return struct {
         const Self = @This();
@@ -716,4 +651,48 @@ test "Tile handles empty and all-null timestamp batches cleanly" {
     try tiler.pushArrow(true, false, &.{ &ts_arr, &val_arr }, &emitted, gpa);
     try tiler.flush(&emitted, gpa);
     try std.testing.expectEqual(@as(usize, 0), emitted.items.len);
+}
+
+test "Tile heap ring handles large lateness, forward jump, and late rows" {
+    const graph = @import("graph.zig");
+    const gpa = std.testing.allocator;
+    const Ts = graph.Col(i64, 0);
+    const Val = graph.Col(i64, 1);
+    const Stats = graph.Agg(Val, &.{ .sum, .count });
+    // maxOpenBuckets() == 72 (> inline_ring_buckets_max == 64), selects heap RingStore.
+    const HeapRingTile = Tile(Stats, Ts, .{ .bucket_len = 10, .allowed_lateness = 700 });
+
+    var tiler = HeapRingTile.init();
+    defer tiler.deinit(gpa);
+    var emitted: std.ArrayList(HeapRingTile.EmittedTile) = .empty;
+    defer emitted.deinit(gpa);
+
+    const ts1 = [_]i64{ 2, 10_005 };
+    const val1 = [_]i64{ 10, 20 };
+    const ts1_bufs = [_]?*const anyopaque{ null, &ts1 };
+    const val1_bufs = [_]?*const anyopaque{ null, &val1 };
+    const ts1_arr = makeArrow(ts1.len, 0, &ts1_bufs);
+    const val1_arr = makeArrow(val1.len, 0, &val1_bufs);
+    try tiler.pushArrow(false, false, &.{ &ts1_arr, &val1_arr }, &emitted, gpa);
+
+    try std.testing.expectEqual(@as(usize, 1), emitted.items.len);
+    try std.testing.expectEqual(@as(i64, 0), emitted.items[0].bucket_start);
+    try std.testing.expectEqual(@as(i64, 10), emitted.items[0].state.finalize().sum);
+
+    const ts2 = [_]i64{3};
+    const val2 = [_]i64{7};
+    const ts2_bufs = [_]?*const anyopaque{ null, &ts2 };
+    const val2_bufs = [_]?*const anyopaque{ null, &val2 };
+    const ts2_arr = makeArrow(ts2.len, 0, &ts2_bufs);
+    const val2_arr = makeArrow(val2.len, 0, &val2_bufs);
+    try tiler.pushArrow(false, false, &.{ &ts2_arr, &val2_arr }, &emitted, gpa);
+
+    try std.testing.expectEqual(@as(usize, 2), emitted.items.len);
+    try std.testing.expectEqual(@as(i64, 0), emitted.items[1].bucket_start);
+    try std.testing.expectEqual(@as(i64, 7), emitted.items[1].state.finalize().sum);
+
+    try tiler.flush(&emitted, gpa);
+    try std.testing.expectEqual(@as(usize, 3), emitted.items.len);
+    try std.testing.expectEqual(@as(i64, 10_000), emitted.items[2].bucket_start);
+    try std.testing.expectEqual(@as(i64, 20), emitted.items[2].state.finalize().sum);
 }
