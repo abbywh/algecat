@@ -42,11 +42,12 @@ fn upperBoundBucket(
     target_bucket: i64,
     bucket_len: i64,
 ) usize {
+    const bucket_end: i128 = @as(i128, target_bucket) + @as(i128, bucket_len);
     var low = start;
     var high = timestamps.len;
     while (low < high) {
         const mid = low + ((high - low) / 2);
-        if (bucketStart(timestamps[mid], bucket_len) == target_bucket) {
+        if (@as(i128, timestamps[mid]) < bucket_end) {
             low = mid + 1;
         } else {
             high = mid;
@@ -55,10 +56,14 @@ fn upperBoundBucket(
     return low;
 }
 
-fn isBucketClosed(bucket_start: i64, bucket_len: i64, max_seen_ts: i64, lateness: i64) bool {
-    const bucket_end: i128 = @as(i128, bucket_start) + @as(i128, bucket_len);
+fn isBucketClosed(bucket_start: i128, bucket_len: i64, max_seen_ts: i64, lateness: i64) bool {
+    const bucket_end: i128 = bucket_start + @as(i128, bucket_len);
     const watermark: i128 = @as(i128, max_seen_ts) - @as(i128, lateness);
     return bucket_end <= watermark;
+}
+
+fn ValueSlice(comptime T: type) type {
+    return if (T != bool and T != []const u8) []const T else void;
 }
 
 fn updateState(
@@ -67,6 +72,7 @@ fn updateState(
     comptime val_nullable: bool,
     state: *Accumulator,
     val_array: *const ArrowArray,
+    val_values: ValueSlice(T),
     val_bitmap: ?ValidityBitmap,
     start: usize,
     len: usize,
@@ -74,14 +80,13 @@ fn updateState(
     assert(len > 0);
     if (comptime T != bool and T != []const u8) {
         if (len < simd_slice_threshold) {
-            const values = defaults.fixedValuesFromArrow(T, val_array);
             for (start..start + len) |i| {
                 if (comptime val_nullable) {
                     if (val_bitmap) |bitmap| {
                         if (!bitmap.isValid(i)) continue;
                     }
                 }
-                state.update(values[i]);
+                state.update(val_values[i]);
             }
             return;
         }
@@ -159,6 +164,7 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
             comptime val_nullable: bool,
             bucket: i64,
             val_array: *const ArrowArray,
+            val_values: ValueSlice(Value),
             val_bitmap: ?ValidityBitmap,
             start: usize,
             len: usize,
@@ -182,6 +188,7 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
                     val_nullable,
                     &late_acc,
                     val_array,
+                    val_values,
                     val_bitmap,
                     start,
                     len,
@@ -216,6 +223,7 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
                 val_nullable,
                 &slot.acc,
                 val_array,
+                val_values,
                 val_bitmap,
                 start,
                 len,
@@ -228,8 +236,9 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
 
         fn evictExpired(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
             if (!self.initialized) return;
+            var evicted: usize = 0;
             for (0..capacity) |_| {
-                const head_start: i64 = @intCast(self.head_index * @as(i128, spec.bucket_len));
+                const head_start: i128 = self.head_index * @as(i128, spec.bucket_len);
                 if (!isBucketClosed(
                     head_start,
                     spec.bucket_len,
@@ -239,6 +248,11 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
                     break;
                 }
                 try self.evictOldest(out, gpa);
+                evicted += 1;
+            }
+            if (evicted == capacity) {
+                self.head = 0;
+                self.initialized = false;
             }
         }
 
@@ -304,6 +318,10 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             if (len == 0) return;
 
             const timestamps = defaults.fixedValuesFromArrow(i64, ts_array);
+            const is_fixed_width = Value != bool and Value != []const u8;
+            const val_values: ValueSlice(Value) = if (comptime is_fixed_width)
+                defaults.fixedValuesFromArrow(Value, val_array)
+            else {};
             const ts_bitmap = if (comptime ts_nullable)
                 defaults.validityFromArrow(ts_array)
             else
@@ -319,6 +337,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                         val_nullable,
                         timestamps,
                         val_array,
+                        val_values,
                         val_bitmap,
                         out,
                         gpa,
@@ -334,6 +353,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                 timestamps,
                 ts_bitmap,
                 val_array,
+                val_values,
                 val_bitmap,
                 out,
                 gpa,
@@ -354,6 +374,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             comptime val_nullable: bool,
             timestamps: []const i64,
             val_array: *const ArrowArray,
+            val_values: ValueSlice(Value),
             val_bitmap: ?ValidityBitmap,
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
@@ -369,6 +390,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                     val_nullable,
                     first_bucket,
                     val_array,
+                    val_values,
                     val_bitmap,
                     0,
                     timestamps.len,
@@ -379,17 +401,16 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             }
 
             var run_start: usize = 0;
-            var prev_bucket: ?i64 = null;
+            var prev_bucket: i64 = std.math.minInt(i64);
             while (run_start < timestamps.len) {
                 const bucket = bucketStart(timestamps[run_start], spec.bucket_len);
-                if (prev_bucket) |prev| {
-                    assert(bucket >= prev);
-                }
+                assert(bucket >= prev_bucket);
                 const run_end = upperBoundBucket(timestamps, run_start, bucket, spec.bucket_len);
                 try self.store.updateBucket(
                     val_nullable,
                     bucket,
                     val_array,
+                    val_values,
                     val_bitmap,
                     run_start,
                     run_end - run_start,
@@ -408,6 +429,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             timestamps: []const i64,
             ts_bitmap: ?ValidityBitmap,
             val_array: *const ArrowArray,
+            val_values: ValueSlice(Value),
             val_bitmap: ?ValidityBitmap,
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
@@ -415,7 +437,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             var run_start: usize = 0;
             var run_len: usize = 0;
             var run_bucket: i64 = 0;
-            var prev_ts: ?i64 = null;
+            var prev_ts: i64 = std.math.minInt(i64);
 
             for (timestamps, 0..) |ts, i| {
                 if (comptime ts_nullable) {
@@ -426,6 +448,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                                     val_nullable,
                                     run_bucket,
                                     val_array,
+                                    val_values,
                                     val_bitmap,
                                     run_start,
                                     run_len,
@@ -440,9 +463,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                 }
 
                 if (comptime spec.ts_sorted) {
-                    if (prev_ts) |prev| {
-                        assert(ts >= prev);
-                    }
+                    assert(ts >= prev_ts);
                     prev_ts = ts;
                 }
 
@@ -459,6 +480,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                         val_nullable,
                         run_bucket,
                         val_array,
+                        val_values,
                         val_bitmap,
                         run_start,
                         run_len,
@@ -476,6 +498,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                     val_nullable,
                     run_bucket,
                     val_array,
+                    val_values,
                     val_bitmap,
                     run_start,
                     run_len,
