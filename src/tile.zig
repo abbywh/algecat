@@ -61,7 +61,7 @@ fn isBucketClosed(bucket_start: i64, bucket_len: i64, max_seen_ts: i64, lateness
     return bucket_end <= watermark;
 }
 
-fn feedRun(
+fn updateState(
     comptime T: type,
     comptime Acc: type,
     comptime val_nullable: bool,
@@ -136,7 +136,7 @@ fn RingStore(
             }
         }
 
-        fn popFront(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
+        fn evictOldest(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
             const slot = &self.slots[self.head];
             if (slot.occupied) {
                 try out.append(gpa, .{
@@ -149,16 +149,16 @@ fn RingStore(
             self.head_index += 1;
         }
 
-        fn drainAll(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
+        fn evictAll(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
             if (!self.initialized) return;
             for (0..capacity) |_| {
-                try self.popFront(out, gpa);
+                try self.evictOldest(out, gpa);
             }
             self.head = 0;
             self.initialized = false;
         }
 
-        fn addRun(
+        fn updateBucket(
             self: *Self,
             comptime val_nullable: bool,
             bucket: i64,
@@ -180,7 +180,7 @@ fn RingStore(
 
             if (idx < self.head_index) {
                 var late_acc = Acc.init();
-                feedRun(ValT, Acc, val_nullable, &late_acc, val_array, val_bitmap, start, len);
+                updateState(ValT, Acc, val_nullable, &late_acc, val_array, val_bitmap, start, len);
                 try out.append(gpa, .{ .bucket_start = bucket, .state = late_acc });
                 return;
             }
@@ -189,13 +189,13 @@ fn RingStore(
             const offset = idx - self.head_index;
             if (offset >= cap_i128) {
                 if (offset >= cap_i128 * 2) {
-                    try self.drainAll(out, gpa);
+                    try self.evictAll(out, gpa);
                     self.head = 0;
                     self.head_index = idx;
                     self.initialized = true;
                 } else {
                     while (idx >= self.head_index + cap_i128) {
-                        try self.popFront(out, gpa);
+                        try self.evictOldest(out, gpa);
                     }
                 }
             }
@@ -205,7 +205,7 @@ fn RingStore(
             if (!slot.occupied) {
                 slot.* = .{ .occupied = true, .acc = Acc.init() };
             }
-            feedRun(ValT, Acc, val_nullable, &slot.acc, val_array, val_bitmap, start, len);
+            updateState(ValT, Acc, val_nullable, &slot.acc, val_array, val_bitmap, start, len);
         }
 
         fn recordMaxTimestamp(self: *Self, ts: i64) void {
@@ -216,7 +216,7 @@ fn RingStore(
             }
         }
 
-        fn closeExpired(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
+        fn evictExpired(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
             if (!self.initialized) return;
             const max_ts = self.max_seen_ts orelse return;
             for (0..capacity) |_| {
@@ -224,12 +224,12 @@ fn RingStore(
                 if (!isBucketClosed(head_start, spec.bucket_len, max_ts, spec.allowed_lateness)) {
                     break;
                 }
-                try self.popFront(out, gpa);
+                try self.evictOldest(out, gpa);
             }
         }
 
         fn flush(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
-            try self.drainAll(out, gpa);
+            try self.evictAll(out, gpa);
         }
     };
 }
@@ -302,7 +302,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
 
             if (comptime spec.ts_sorted) {
                 if (ts_bitmap == null) {
-                    try self.pushSortedDense(
+                    try self.processSortedBatch(
                         val_nullable,
                         timestamps,
                         val_array,
@@ -310,12 +310,12 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                         out,
                         gpa,
                     );
-                    try self.store.closeExpired(out, gpa);
+                    try self.store.evictExpired(out, gpa);
                     return;
                 }
             }
 
-            try self.pushScanned(
+            try self.processUnsortedBatch(
                 ts_nullable,
                 val_nullable,
                 timestamps,
@@ -325,7 +325,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                 out,
                 gpa,
             );
-            try self.store.closeExpired(out, gpa);
+            try self.store.evictExpired(out, gpa);
         }
 
         pub fn flush(
@@ -336,7 +336,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             try self.store.flush(out, gpa);
         }
 
-        fn pushSortedDense(
+        fn processSortedBatch(
             self: *Self,
             comptime val_nullable: bool,
             timestamps: []const i64,
@@ -352,7 +352,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             const first_bucket = bucketStart(timestamps[0], spec.bucket_len);
             const last_bucket = bucketStart(timestamps[timestamps.len - 1], spec.bucket_len);
             if (first_bucket == last_bucket) {
-                try self.store.addRun(
+                try self.store.updateBucket(
                     val_nullable,
                     first_bucket,
                     val_array,
@@ -373,7 +373,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                     assert(bucket >= prev);
                 }
                 const run_end = upperBoundBucket(timestamps, run_start, bucket, spec.bucket_len);
-                try self.store.addRun(
+                try self.store.updateBucket(
                     val_nullable,
                     bucket,
                     val_array,
@@ -388,7 +388,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             }
         }
 
-        fn pushScanned(
+        fn processUnsortedBatch(
             self: *Self,
             comptime ts_nullable: bool,
             comptime val_nullable: bool,
@@ -409,7 +409,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                     if (ts_bitmap) |bitmap| {
                         if (!bitmap.isValid(i)) {
                             if (run_len > 0) {
-                                try self.store.addRun(
+                                try self.store.updateBucket(
                                     val_nullable,
                                     run_bucket,
                                     val_array,
@@ -442,7 +442,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
                 } else if (bucket == run_bucket) {
                     run_len += 1;
                 } else {
-                    try self.store.addRun(
+                    try self.store.updateBucket(
                         val_nullable,
                         run_bucket,
                         val_array,
@@ -459,7 +459,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
             }
 
             if (run_len > 0) {
-                try self.store.addRun(
+                try self.store.updateBucket(
                     val_nullable,
                     run_bucket,
                     val_array,
