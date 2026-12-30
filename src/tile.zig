@@ -12,6 +12,162 @@ pub const TileSpec = struct {
     allowed_lateness: ?i64 = null,
 };
 
+pub const BucketMode = enum {
+    single_bucket,
+    watermarked,
+};
+
+fn SingleBucket(comptime ValT: type, comptime Acc: type) type {
+    return struct {
+        const Self = @This();
+
+        bucket: ?i64 = null,
+        acc: Acc = Acc.init(),
+
+        fn init(spec: TileSpec) Self {
+            assert(spec.allowed_lateness == null);
+            return .{};
+        }
+
+        fn deinit(_: *Self, _: std.mem.Allocator) void {}
+
+        fn addRun(
+            self: *Self,
+            comptime val_nullable: bool,
+            _: TileSpec,
+            bucket: i64,
+            val_array: *const ArrowArray,
+            val_bitmap: ?ValidityBitmap,
+            start: usize,
+            len: usize,
+            out: anytype,
+            gpa: std.mem.Allocator,
+        ) !void {
+            if (self.bucket) |active| {
+                if (active != bucket) {
+                    try out.append(gpa, .{
+                        .bucket_start = active,
+                        .state = self.acc,
+                    });
+                    self.bucket = bucket;
+                    self.acc = Acc.init();
+                }
+            } else {
+                self.bucket = bucket;
+            }
+            feedRun(ValT, Acc, val_nullable, &self.acc, val_array, val_bitmap, start, len);
+        }
+
+        fn recordMaxTimestamp(_: *Self, _: i64) void {}
+
+        fn closeExpired(_: *Self, _: TileSpec, _: anytype, _: std.mem.Allocator) !void {}
+
+        fn flush(self: *Self, _: TileSpec, out: anytype, gpa: std.mem.Allocator) !void {
+            if (self.bucket) |bucket| {
+                try out.append(gpa, .{
+                    .bucket_start = bucket,
+                    .state = self.acc,
+                });
+                self.bucket = null;
+                self.acc = Acc.init();
+            }
+        }
+    };
+}
+
+fn MapBuckets(comptime ValT: type, comptime Acc: type) type {
+    const BucketMap = std.AutoHashMapUnmanaged(i64, Acc);
+
+    return struct {
+        const Self = @This();
+
+        open_buckets: BucketMap = .empty,
+        max_seen_ts: ?i64 = null,
+
+        fn init(spec: TileSpec) Self {
+            assert(spec.allowed_lateness != null);
+            assert(spec.allowed_lateness.? >= 0);
+            return .{};
+        }
+
+        fn deinit(self: *Self, gpa: std.mem.Allocator) void {
+            self.open_buckets.deinit(gpa);
+            self.open_buckets = .empty;
+        }
+
+        fn addRun(
+            self: *Self,
+            comptime val_nullable: bool,
+            _: TileSpec,
+            bucket: i64,
+            val_array: *const ArrowArray,
+            val_bitmap: ?ValidityBitmap,
+            start: usize,
+            len: usize,
+            _: anytype,
+            gpa: std.mem.Allocator,
+        ) !void {
+            const gop = try self.open_buckets.getOrPut(gpa, bucket);
+            if (!gop.found_existing) {
+                gop.value_ptr.* = Acc.init();
+            }
+            feedRun(ValT, Acc, val_nullable, gop.value_ptr, val_array, val_bitmap, start, len);
+        }
+
+        fn recordMaxTimestamp(self: *Self, ts: i64) void {
+            if (self.max_seen_ts) |current| {
+                self.max_seen_ts = @max(current, ts);
+            } else {
+                self.max_seen_ts = ts;
+            }
+        }
+
+        fn closeExpired(
+            self: *Self,
+            spec: TileSpec,
+            out: anytype,
+            gpa: std.mem.Allocator,
+        ) !void {
+            const lateness = spec.allowed_lateness.?;
+            const max_ts = self.max_seen_ts orelse return;
+
+            // Remove in fixed stack batches so closing buckets never allocates scratch memory.
+            var closed_keys: [64]i64 = undefined;
+            while (true) {
+                var closed_count: usize = 0;
+                var iter = self.open_buckets.iterator();
+                while (iter.next()) |entry| {
+                    if (isBucketClosed(entry.key_ptr.*, spec.bucket_len, max_ts, lateness)) {
+                        try out.append(gpa, .{
+                            .bucket_start = entry.key_ptr.*,
+                            .state = entry.value_ptr.*,
+                        });
+                        closed_keys[closed_count] = entry.key_ptr.*;
+                        closed_count += 1;
+                        if (closed_count == closed_keys.len) break;
+                    }
+                }
+                for (closed_keys[0..closed_count]) |key| {
+                    const removed = self.open_buckets.remove(key);
+                    assert(removed);
+                }
+                if (closed_count < closed_keys.len) break;
+            }
+        }
+
+        fn flush(self: *Self, _: TileSpec, out: anytype, gpa: std.mem.Allocator) !void {
+            var iter = self.open_buckets.iterator();
+            while (iter.next()) |entry| {
+                try out.append(gpa, .{
+                    .bucket_start = entry.key_ptr.*,
+                    .state = entry.value_ptr.*,
+                });
+            }
+            self.open_buckets.clearRetainingCapacity();
+        }
+    };
+}
+
 pub fn bucketStart(timestamp: i64, bucket_len: i64) i64 {
     assert(bucket_len > 0);
     return @divFloor(timestamp, bucket_len) * bucket_len;
@@ -77,7 +233,7 @@ pub fn Tile(
     comptime AggNode: type,
     comptime TsCol: type,
     comptime ts_sorted: bool,
-    comptime watermarked: bool,
+    comptime mode: BucketMode,
 ) type {
     if (AggNode.node_kind != .agg) {
         @compileError("Tile expects an Agg node");
@@ -91,18 +247,10 @@ pub fn Tile(
 
     const Acc = AggNode.Combinator;
     const ValT = AggNode.Value;
-    const BucketMap = std.AutoHashMapUnmanaged(i64, Acc);
-
-    const ModeState = if (watermarked)
-        struct {
-            open_buckets: BucketMap = .empty,
-            max_seen_ts: ?i64 = null,
-        }
-    else
-        struct {
-            bucket: ?i64 = null,
-            acc: Acc = Acc.init(),
-        };
+    const Store = switch (mode) {
+        .single_bucket => SingleBucket(ValT, Acc),
+        .watermarked => MapBuckets(ValT, Acc),
+    };
 
     return struct {
         const Self = @This();
@@ -111,31 +259,25 @@ pub fn Tile(
         pub const Aggregator = AggNode;
         pub const TimestampCol = TsCol;
         pub const Combinator = Acc;
-        pub const is_watermarked = watermarked;
+        pub const bucket_mode = mode;
         pub const EmittedTile = struct {
             bucket_start: i64,
             state: Acc,
         };
 
         spec: TileSpec,
-        state: ModeState = .{},
+        store: Store,
 
         pub fn init(spec: TileSpec) Self {
             assert(spec.bucket_len > 0);
-            if (comptime watermarked) {
-                assert(spec.allowed_lateness != null);
-                assert(spec.allowed_lateness.? >= 0);
-            } else {
-                assert(spec.allowed_lateness == null);
-            }
-            return .{ .spec = spec };
+            return .{
+                .spec = spec,
+                .store = Store.init(spec),
+            };
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            if (comptime watermarked) {
-                self.state.open_buckets.deinit(gpa);
-                self.state.open_buckets = .empty;
-            }
+            self.store.deinit(gpa);
         }
 
         pub fn pushArrow(
@@ -197,25 +339,7 @@ pub fn Tile(
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
         ) !void {
-            if (comptime watermarked) {
-                var iter = self.state.open_buckets.iterator();
-                while (iter.next()) |entry| {
-                    try out.append(gpa, .{
-                        .bucket_start = entry.key_ptr.*,
-                        .state = entry.value_ptr.*,
-                    });
-                }
-                self.state.open_buckets.clearRetainingCapacity();
-            } else {
-                if (self.state.bucket) |bucket| {
-                    try out.append(gpa, .{
-                        .bucket_start = bucket,
-                        .state = self.state.acc,
-                    });
-                    self.state.bucket = null;
-                    self.state.acc = Acc.init();
-                }
-            }
+            try self.store.flush(self.spec, out, gpa);
         }
 
         fn pushSortedDense(
@@ -373,55 +497,21 @@ pub fn Tile(
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
         ) !void {
-            if (comptime watermarked) {
-                const gop = try self.state.open_buckets.getOrPut(gpa, bucket);
-                if (!gop.found_existing) {
-                    gop.value_ptr.* = Acc.init();
-                }
-                feedRun(
-                    ValT,
-                    Acc,
-                    val_nullable,
-                    gop.value_ptr,
-                    val_array,
-                    val_bitmap,
-                    start,
-                    len,
-                );
-            } else {
-                if (self.state.bucket) |active| {
-                    if (active != bucket) {
-                        try out.append(gpa, .{
-                            .bucket_start = active,
-                            .state = self.state.acc,
-                        });
-                        self.state.bucket = bucket;
-                        self.state.acc = Acc.init();
-                    }
-                } else {
-                    self.state.bucket = bucket;
-                }
-                feedRun(
-                    ValT,
-                    Acc,
-                    val_nullable,
-                    &self.state.acc,
-                    val_array,
-                    val_bitmap,
-                    start,
-                    len,
-                );
-            }
+            try self.store.addRun(
+                val_nullable,
+                self.spec,
+                bucket,
+                val_array,
+                val_bitmap,
+                start,
+                len,
+                out,
+                gpa,
+            );
         }
 
         fn recordMaxTimestamp(self: *Self, ts: i64) void {
-            if (comptime watermarked) {
-                if (self.state.max_seen_ts) |current| {
-                    self.state.max_seen_ts = @max(current, ts);
-                } else {
-                    self.state.max_seen_ts = ts;
-                }
-            }
+            self.store.recordMaxTimestamp(ts);
         }
 
         fn closeExpiredBuckets(
@@ -429,33 +519,7 @@ pub fn Tile(
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
         ) !void {
-            if (comptime !watermarked) return;
-
-            const lateness = self.spec.allowed_lateness.?;
-            const max_ts = self.state.max_seen_ts orelse return;
-
-            // Remove in fixed stack batches so closing buckets never allocates scratch memory.
-            var closed_keys: [64]i64 = undefined;
-            while (true) {
-                var closed_count: usize = 0;
-                var iter = self.state.open_buckets.iterator();
-                while (iter.next()) |entry| {
-                    if (isBucketClosed(entry.key_ptr.*, self.spec.bucket_len, max_ts, lateness)) {
-                        try out.append(gpa, .{
-                            .bucket_start = entry.key_ptr.*,
-                            .state = entry.value_ptr.*,
-                        });
-                        closed_keys[closed_count] = entry.key_ptr.*;
-                        closed_count += 1;
-                        if (closed_count == closed_keys.len) break;
-                    }
-                }
-                for (closed_keys[0..closed_count]) |key| {
-                    const removed = self.state.open_buckets.remove(key);
-                    assert(removed);
-                }
-                if (closed_count < closed_keys.len) break;
-            }
+            try self.store.closeExpired(self.spec, out, gpa);
         }
     };
 }
@@ -481,7 +545,7 @@ test "Tile sorted fast path handles negative timestamps, cross-batch, and nulls"
     const Ts = graph.Col(i64, 0);
     const Val = graph.Col(i64, 1);
     const Stats = graph.Agg(Val, &.{ .sum, .count, .min, .max });
-    const SortedTile = Tile(Stats, Ts, true, false);
+    const SortedTile = Tile(Stats, Ts, true, .single_bucket);
 
     var tiler = SortedTile.init(.{ .bucket_len = 10 });
     defer tiler.deinit(gpa);
@@ -524,7 +588,7 @@ test "Tile emit-on-run-change matches bucket oracle on unsorted nullable streams
     const Ts = graph.Col(i64, 0);
     const Val = graph.Col(i64, 1);
     const Stats = graph.Agg(Val, &.{ .sum, .count, .min, .max });
-    const UnsortedTile = Tile(Stats, Ts, false, false);
+    const UnsortedTile = Tile(Stats, Ts, false, .single_bucket);
 
     var tiler = UnsortedTile.init(.{ .bucket_len = 10 });
     defer tiler.deinit(gpa);
@@ -576,7 +640,7 @@ test "Tile watermark closes buckets only after allowed_lateness passes" {
     const Ts = graph.Col(i64, 0);
     const Val = graph.Col(i64, 1);
     const Stats = graph.Agg(Val, &.{ .sum, .count });
-    const WatermarkTile = Tile(Stats, Ts, false, true);
+    const WatermarkTile = Tile(Stats, Ts, false, .watermarked);
 
     var tiler = WatermarkTile.init(.{ .bucket_len = 10, .allowed_lateness = 5 });
     defer tiler.deinit(gpa);
@@ -608,7 +672,7 @@ test "Tile handles empty and all-null timestamp batches cleanly" {
     const Ts = graph.Col(i64, 0);
     const Val = graph.Col(i64, 1);
     const Stats = graph.Agg(Val, &.{ .sum, .count });
-    const SortedTile = Tile(Stats, Ts, true, false);
+    const SortedTile = Tile(Stats, Ts, true, .single_bucket);
 
     var tiler = SortedTile.init(.{ .bucket_len = 10 });
     defer tiler.deinit(gpa);
