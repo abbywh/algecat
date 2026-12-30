@@ -107,7 +107,7 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
         head: usize = 0,
         head_index: i128 = 0,
         initialized: bool = false,
-        max_seen_ts: ?i64 = null,
+        max_seen_ts: i64 = std.math.minInt(i64),
 
         fn init() Self {
             return .{};
@@ -223,19 +223,19 @@ fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: Ti
         }
 
         fn recordMaxTimestamp(self: *Self, ts: i64) void {
-            if (self.max_seen_ts) |current| {
-                self.max_seen_ts = @max(current, ts);
-            } else {
-                self.max_seen_ts = ts;
-            }
+            self.max_seen_ts = @max(self.max_seen_ts, ts);
         }
 
         fn evictExpired(self: *Self, out: anytype, gpa: std.mem.Allocator) !void {
             if (!self.initialized) return;
-            const max_ts = self.max_seen_ts orelse return;
             for (0..capacity) |_| {
                 const head_start: i64 = @intCast(self.head_index * @as(i128, spec.bucket_len));
-                if (!isBucketClosed(head_start, spec.bucket_len, max_ts, spec.allowed_lateness)) {
+                if (!isBucketClosed(
+                    head_start,
+                    spec.bucket_len,
+                    self.max_seen_ts,
+                    spec.allowed_lateness,
+                )) {
                     break;
                 }
                 try self.evictOldest(out, gpa);
