@@ -4,12 +4,17 @@ const assert = std.debug.assert;
 const ArrowArray = @import("arrow.zig").ArrowArray;
 const fused = @import("combinators/fused.zig");
 const Op = @import("op.zig").Op;
+const tile = @import("tile.zig");
 const types = @import("types.zig");
 
 pub const NodeKind = enum {
     col,
     agg,
+    tile,
 };
+
+pub const TileSpec = tile.TileSpec;
+pub const Tile = tile.Tile;
 
 fn isLegalInput(comptime T: type) bool {
     inline for (types.legal_input_types) |Allowed| {
