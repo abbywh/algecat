@@ -9,6 +9,9 @@ pub const Fused = fused.Fused;
 pub const graph = @import("graph.zig");
 pub const Col = graph.Col;
 pub const Agg = graph.Agg;
+pub const tile = @import("tile.zig");
+pub const Tile = tile.Tile;
+pub const TileSpec = tile.TileSpec;
 
 test {
     std.testing.refAllDecls(@This());
