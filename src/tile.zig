@@ -100,23 +100,43 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime ts_sorted: bo
             state: Acc,
         };
 
+        const ModeState = union(enum) {
+            single: struct {
+                bucket: ?i64 = null,
+                acc: Acc = Acc.init(),
+            },
+            windowed: struct {
+                open_buckets: BucketMap = .empty,
+                max_seen_ts: ?i64 = null,
+            },
+        };
+
         spec: TileSpec,
-        active_bucket: ?i64 = null,
-        active_state: Acc = Acc.init(),
-        open_buckets: BucketMap = .empty,
-        max_seen_ts: ?i64 = null,
+        state: ModeState,
 
         pub fn init(spec: TileSpec) Self {
             assert(spec.bucket_len > 0);
             if (spec.allowed_lateness) |lateness| {
                 assert(lateness >= 0);
+                return .{
+                    .spec = spec,
+                    .state = .{ .windowed = .{} },
+                };
             }
-            return .{ .spec = spec };
+            return .{
+                .spec = spec,
+                .state = .{ .single = .{} },
+            };
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            self.open_buckets.deinit(gpa);
-            self.open_buckets = .empty;
+            switch (self.state) {
+                .single => {},
+                .windowed => |*windowed| {
+                    windowed.open_buckets.deinit(gpa);
+                    windowed.open_buckets = .empty;
+                },
+            }
         }
 
         pub fn pushArrow(
@@ -178,26 +198,28 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime ts_sorted: bo
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
         ) !void {
-            if (self.spec.allowed_lateness == null) {
-                if (self.active_bucket) |bucket| {
-                    try out.append(gpa, .{
-                        .bucket_start = bucket,
-                        .state = self.active_state,
-                    });
-                    self.active_bucket = null;
-                    self.active_state = Acc.init();
-                }
-                return;
+            switch (self.state) {
+                .single => |*single| {
+                    if (single.bucket) |bucket| {
+                        try out.append(gpa, .{
+                            .bucket_start = bucket,
+                            .state = single.acc,
+                        });
+                        single.bucket = null;
+                        single.acc = Acc.init();
+                    }
+                },
+                .windowed => |*windowed| {
+                    var iter = windowed.open_buckets.iterator();
+                    while (iter.next()) |entry| {
+                        try out.append(gpa, .{
+                            .bucket_start = entry.key_ptr.*,
+                            .state = entry.value_ptr.*,
+                        });
+                    }
+                    windowed.open_buckets.clearRetainingCapacity();
+                },
             }
-
-            var iter = self.open_buckets.iterator();
-            while (iter.next()) |entry| {
-                try out.append(gpa, .{
-                    .bucket_start = entry.key_ptr.*,
-                    .state = entry.value_ptr.*,
-                });
-            }
-            self.open_buckets.clearRetainingCapacity();
         }
 
         fn pushSortedDense(
@@ -355,53 +377,60 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime ts_sorted: bo
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
         ) !void {
-            if (self.spec.allowed_lateness == null) {
-                if (self.active_bucket) |active| {
-                    if (active != bucket) {
-                        try out.append(gpa, .{
-                            .bucket_start = active,
-                            .state = self.active_state,
-                        });
-                        self.active_bucket = bucket;
-                        self.active_state = Acc.init();
+            switch (self.state) {
+                .single => |*single| {
+                    if (single.bucket) |active| {
+                        if (active != bucket) {
+                            try out.append(gpa, .{
+                                .bucket_start = active,
+                                .state = single.acc,
+                            });
+                            single.bucket = bucket;
+                            single.acc = Acc.init();
+                        }
+                    } else {
+                        single.bucket = bucket;
                     }
-                } else {
-                    self.active_bucket = bucket;
-                }
-                feedRun(
-                    ValT,
-                    Acc,
-                    val_nullable,
-                    &self.active_state,
-                    val_array,
-                    val_bitmap,
-                    start,
-                    len,
-                );
-                return;
+                    feedRun(
+                        ValT,
+                        Acc,
+                        val_nullable,
+                        &single.acc,
+                        val_array,
+                        val_bitmap,
+                        start,
+                        len,
+                    );
+                },
+                .windowed => |*windowed| {
+                    const gop = try windowed.open_buckets.getOrPut(gpa, bucket);
+                    if (!gop.found_existing) {
+                        gop.value_ptr.* = Acc.init();
+                    }
+                    feedRun(
+                        ValT,
+                        Acc,
+                        val_nullable,
+                        gop.value_ptr,
+                        val_array,
+                        val_bitmap,
+                        start,
+                        len,
+                    );
+                },
             }
-
-            const gop = try self.open_buckets.getOrPut(gpa, bucket);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = Acc.init();
-            }
-            feedRun(
-                ValT,
-                Acc,
-                val_nullable,
-                gop.value_ptr,
-                val_array,
-                val_bitmap,
-                start,
-                len,
-            );
         }
 
         fn recordMaxTimestamp(self: *Self, ts: i64) void {
-            if (self.max_seen_ts) |current| {
-                self.max_seen_ts = @max(current, ts);
-            } else {
-                self.max_seen_ts = ts;
+            switch (self.state) {
+                .single => {},
+                .windowed => |*windowed| {
+                    if (windowed.max_seen_ts) |current| {
+                        windowed.max_seen_ts = @max(current, ts);
+                    } else {
+                        windowed.max_seen_ts = ts;
+                    }
+                },
             }
         }
 
@@ -410,14 +439,18 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime ts_sorted: bo
             out: *std.ArrayList(EmittedTile),
             gpa: std.mem.Allocator,
         ) !void {
-            const lateness = self.spec.allowed_lateness orelse return;
-            const max_ts = self.max_seen_ts orelse return;
+            const windowed = switch (self.state) {
+                .single => return,
+                .windowed => |*w| w,
+            };
+            const lateness = self.spec.allowed_lateness.?;
+            const max_ts = windowed.max_seen_ts orelse return;
 
             // Remove in fixed stack batches so closing buckets never allocates scratch memory.
             var closed_keys: [64]i64 = undefined;
             while (true) {
                 var closed_count: usize = 0;
-                var iter = self.open_buckets.iterator();
+                var iter = windowed.open_buckets.iterator();
                 while (iter.next()) |entry| {
                     if (isBucketClosed(entry.key_ptr.*, self.spec.bucket_len, max_ts, lateness)) {
                         try out.append(gpa, .{
@@ -430,7 +463,7 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime ts_sorted: bo
                     }
                 }
                 for (closed_keys[0..closed_count]) |key| {
-                    const removed = self.open_buckets.remove(key);
+                    const removed = windowed.open_buckets.remove(key);
                     assert(removed);
                 }
                 if (closed_count < closed_keys.len) break;
