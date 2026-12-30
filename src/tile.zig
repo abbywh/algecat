@@ -63,9 +63,9 @@ fn isBucketClosed(bucket_start: i64, bucket_len: i64, max_seen_ts: i64, lateness
 
 fn updateState(
     comptime T: type,
-    comptime Acc: type,
+    comptime Accumulator: type,
     comptime val_nullable: bool,
-    state: *Acc,
+    state: *Accumulator,
     val_array: *const ArrowArray,
     val_bitmap: ?ValidityBitmap,
     start: usize,
@@ -91,12 +91,12 @@ fn updateState(
     state.updateFromArrow(val_nullable, &view);
 }
 
-fn RingStore(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) type {
+fn RingStore(comptime Value: type, comptime Accumulator: type, comptime spec: TileSpec) type {
     const capacity = comptime spec.maxOpenBuckets();
     const inline_storage = capacity <= inline_ring_buckets_max;
     const Slot = struct {
         occupied: bool = false,
-        acc: Acc = Acc.init(),
+        acc: Accumulator = Accumulator.init(),
     };
     const Slots = if (inline_storage) [capacity]Slot else []Slot;
 
@@ -175,8 +175,17 @@ fn RingStore(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) t
             }
 
             if (idx < self.head_index) {
-                var late_acc = Acc.init();
-                updateState(ValT, Acc, val_nullable, &late_acc, val_array, val_bitmap, start, len);
+                var late_acc = Accumulator.init();
+                updateState(
+                    Value,
+                    Accumulator,
+                    val_nullable,
+                    &late_acc,
+                    val_array,
+                    val_bitmap,
+                    start,
+                    len,
+                );
                 try out.append(gpa, .{ .bucket_start = bucket, .state = late_acc });
                 return;
             }
@@ -199,9 +208,18 @@ fn RingStore(comptime ValT: type, comptime Acc: type, comptime spec: TileSpec) t
             const pos = (self.head + @as(usize, @intCast(idx - self.head_index))) % capacity;
             const slot = &self.slots[pos];
             if (!slot.occupied) {
-                slot.* = .{ .occupied = true, .acc = Acc.init() };
+                slot.* = .{ .occupied = true, .acc = Accumulator.init() };
             }
-            updateState(ValT, Acc, val_nullable, &slot.acc, val_array, val_bitmap, start, len);
+            updateState(
+                Value,
+                Accumulator,
+                val_nullable,
+                &slot.acc,
+                val_array,
+                val_bitmap,
+                start,
+                len,
+            );
         }
 
         fn recordMaxTimestamp(self: *Self, ts: i64) void {
@@ -242,9 +260,9 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
         @compileError("Tile timestamp column must be i64");
     }
 
-    const Acc = AggNode.Combinator;
-    const ValT = AggNode.Value;
-    const Store = RingStore(ValT, Acc, spec);
+    const Accumulator = AggNode.Combinator;
+    const Value = AggNode.Value;
+    const Store = RingStore(Value, Accumulator, spec);
 
     return struct {
         const Self = @This();
@@ -252,11 +270,11 @@ pub fn Tile(comptime AggNode: type, comptime TsCol: type, comptime spec: TileSpe
         pub const node_kind = @import("graph.zig").NodeKind.tile;
         pub const Aggregator = AggNode;
         pub const TimestampCol = TsCol;
-        pub const Combinator = Acc;
+        pub const Combinator = Accumulator;
         pub const tile_spec = spec;
         pub const EmittedTile = struct {
             bucket_start: i64,
-            state: Acc,
+            state: Accumulator,
         };
 
         store: Store,
